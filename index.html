@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<title>跑操場大亂鬥</title>
+<style>
+html,body{margin:0;height:100%;background:#120c1c;overflow:hidden;touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;font-family:"DFPZongYiW5-B5","DFZongYiW5-B5","GenYoGothic TW TTF Bold","Microsoft JhengHei","PingFang TC",sans-serif}
+#wrap{position:absolute;left:50%;top:50%;width:540px;height:960px;transform-origin:50% 50%;overflow:hidden}
+#cv{position:absolute;left:0;top:0;width:540px;height:960px;background:#120c1c}
+.scr{position:absolute;inset:0;display:none;flex-direction:column;align-items:center;justify-content:center;color:#fff;text-align:center;z-index:5}
+.scr.on{display:flex}
+#title{background:linear-gradient(#120c1c55,#2a1636aa 55%,#5a1d10dd)}
+#title h1,.btn,.rb{font-family:"DFPZongYiW9-B5","DFZongYiW9-B5","GenYoGothic TW TTF Heavy","Microsoft JhengHei",sans-serif}
+#title h1{position:relative;font-size:112px;font-weight:normal;line-height:1.02;margin:0 0 6px;letter-spacing:0;transform:rotate(-6deg);animation:tpop .7s cubic-bezier(.2,1.6,.4,1) both;filter:drop-shadow(0 0 18px #ffb02088)}
+#title h1 .o,#title h1 .w,#title h1 .f{display:block;white-space:nowrap}
+#title h1 .o{color:#2a0a06;-webkit-text-stroke:28px #2a0a06;text-shadow:0 8px 0 #2a0a06,0 16px 0 #2a0a06,0 20px 14px #000a}
+#title h1 .w{position:absolute;inset:0;color:#fff;-webkit-text-stroke:12px #fff}
+#title h1 .f{position:absolute;inset:0;color:transparent}
+#title h1 .f .r1{background:linear-gradient(#fffde8 0%,#ffe866 40%,#ffb020 70%,#ff7a00 100%);-webkit-background-clip:text;background-clip:text}
+#title h1 .f .row2{background:linear-gradient(#fff1f1 0%,#ff8a7a 35%,#ff2d3d 70%,#b3001b 100%);-webkit-background-clip:text;background-clip:text}
+#title h1 .row2{font-size:1.18em;display:inline-block}
+#title h1 .r1{display:inline-block}
+#title .spark{position:absolute;color:#fff6a8;font-size:42px;text-shadow:0 0 10px #ffd23f,0 0 2px #2a0a06;animation:tw 1.2s infinite alternate}
+@keyframes tw{from{transform:scale(.6) rotate(0);opacity:.5}to{transform:scale(1.15) rotate(30deg);opacity:1}}
+@keyframes tpop{0%{transform:rotate(-5deg) scale(.3);opacity:0}100%{transform:rotate(-5deg) scale(1);opacity:1}}
+#title .sub{font-size:22px;margin:18px 20px 30px;color:#ffe9c7;text-shadow:0 2px 3px #000}
+.btn{font:inherit;font-size:30px;font-weight:normal;padding:12px 44px;border:4px solid #2a0a06;border-radius:18px;background:#e53935;color:#fff;cursor:pointer;box-shadow:0 6px 0 #2a0a06;margin:8px;text-shadow:2px 0 0 #2a0a06,-2px 0 0 #2a0a06,0 2px 0 #2a0a06,0 -2px 0 #2a0a06,0 4px 0 #2a0a06}
+.btn:active{transform:translateY(4px);box-shadow:0 2px 0 #2a0a06}
+.btn.g{background:#2e9d4f}.btn.b{background:#1e6fd6}
+#title .keys{margin:26px 20px 0;font-size:16px;line-height:1.7;color:#ffe9c7;background:#0009;padding:10px 18px;border-radius:12px;border:2px solid #fff3}
+#select{background:linear-gradient(#1c1030ee,#120c1cf5);justify-content:flex-start;padding-top:40px}
+/* 綜藝字：漸層填色＋粗深色外框（用多層 drop-shadow 做框，不用會把字吃細的 text-stroke） */
+.pop{font-family:"DFPZongYiW9-B5","DFZongYiW9-B5","GenYoGothic TW TTF Heavy","Microsoft JhengHei",sans-serif;font-weight:normal;background:linear-gradient(#fffbe0 10%,#ffd23f 45%,#ff8a1f 90%);-webkit-background-clip:text;background-clip:text;color:transparent;-webkit-text-stroke:0;text-shadow:none;
+ filter:drop-shadow(2px 0 0 #2a0a06) drop-shadow(-2px 0 0 #2a0a06) drop-shadow(0 2px 0 #2a0a06) drop-shadow(0 -2px 0 #2a0a06) drop-shadow(0 4px 0 #b3261e)}
+.pop.big{filter:drop-shadow(3px 0 0 #2a0a06) drop-shadow(-3px 0 0 #2a0a06) drop-shadow(0 3px 0 #2a0a06) drop-shadow(0 -3px 0 #2a0a06) drop-shadow(0 6px 0 #b3261e)}
+#select h2{font-size:46px;margin:0 0 16px;display:inline-block;transform:rotate(-3deg)}
+#cards{display:grid;grid-template-columns:1fr 1fr;gap:12px;padding:0 14px}
+.card{background:#fff1;border:4px solid #fff3;border-radius:18px;padding:8px 8px 10px;cursor:pointer;transition:transform .12s}
+.card.sel{transform:scale(1.03);border-color:#ffd23f;background:#ffd23f26}
+.card img{width:118px;height:118px;border-radius:14px;background:#0006;border:3px solid #2a0a06}
+.card .nm{font-size:28px;margin:4px 0 6px;display:inline-block}
+.card .mv{font-size:15px;font-weight:normal;text-align:left;line-height:1.55;color:#fff;text-shadow:0 1px 2px #000}
+.card .mv b{font-weight:normal;color:#7fe0ff}.card .mv i{font-style:normal;font-weight:normal;color:#ff9ad5}
+#result{background:#000b}
+#result h2{font-size:56px;margin:0;display:inline-block}
+#resBody{font-size:19px;line-height:1.5;margin:14px 16px 18px;background:#0009;padding:12px 18px;border-radius:14px;max-height:520px;overflow:auto}
+#resBody table{border-collapse:collapse;margin:0 auto}#resBody td{padding:1px 9px}
+#resBody tr.me{color:#ffd23f}
+/* 操作：左下香菇頭、右下四顆按鈕、右上暫停/靜音 */
+#ctl{position:absolute;inset:0;pointer-events:none;display:none;z-index:3}
+#ctl.on{display:block}
+#joy{position:absolute;left:22px;bottom:30px;width:170px;height:170px;border-radius:50%;background:radial-gradient(#0000 55%,#0005);border:4px solid #2a0a06aa;box-shadow:inset 0 0 0 3px #ffffff40;pointer-events:auto}
+#knob{position:absolute;left:50%;top:50%;width:76px;height:76px;margin:-38px 0 0 -38px;border-radius:50%;background:radial-gradient(circle at 35% 30%,#ffe082,#f5a623 60%,#c77700);border:4px solid #2a0a06}
+#joy .ar{position:absolute;left:50%;transform:translateX(-50%);color:#fff;font-size:20px;font-weight:normal;text-shadow:0 1px 2px #000}
+.rb{position:absolute;border-radius:50%;border:4px solid #2a0a06;color:#fff;font-weight:normal;display:flex;flex-direction:column;align-items:center;justify-content:center;text-shadow:0 2px 2px #000;pointer-events:auto;box-shadow:0 5px 0 #2a0a06;font-size:19px;line-height:1.1}
+.rb small{font-size:12px;opacity:.85}
+.rb.on{transform:translateY(4px);box-shadow:0 1px 0 #2a0a06}
+#bAtkL{right:132px;bottom:30px;width:104px;height:104px;background:radial-gradient(circle at 35% 30%,#ff7a6b,#d32f2f);font-size:24px}
+#bAtkR{right:16px;bottom:30px;width:104px;height:104px;background:radial-gradient(circle at 35% 30%,#ff7a6b,#d32f2f);font-size:24px}
+#bSp{right:20px;bottom:148px;width:94px;height:94px;background:radial-gradient(circle at 35% 30%,#ff9be0,#c2187a)}
+#bSp.full{animation:pul .5s infinite alternate}
+#bSp.gain{transform:scale(1.12);box-shadow:0 0 18px 6px #ff80c8}
+@keyframes pul{to{box-shadow:0 5px 0 #2a0a06,0 0 24px 8px #ff4fa3}}
+#bDash{right:144px;bottom:152px;width:80px;height:80px;background:radial-gradient(circle at 35% 30%,#7fd6ff,#1976d2)}
+#tops{position:absolute;right:10px;top:10px;display:flex;gap:6px;pointer-events:auto}
+#tops div{width:44px;height:40px;border-radius:10px;background:#0009;border:2px solid #2a0a06;color:#fff;font-size:20px;display:flex;align-items:center;justify-content:center}
+#pause{background:#000a;z-index:6}
+#load{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:#fff;font-size:28px;background:#120c1c;z-index:9}
+</style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="cv" width="540" height="960"></canvas>
+  <div id="ctl">
+    <div id="joy"><div class="ar" style="top:4px">衝</div><div class="ar" style="bottom:4px">慢</div><div id="knob"></div></div>
+    <div class="rb" id="bAtkL" data-k="atkl">◀<br>左打</div>
+    <div class="rb" id="bAtkR" data-k="atkr">▶<br>右打</div>
+    <div class="rb" id="bSp" data-k="sp">絕招<small id="spPct">0%</small></div>
+    <div class="rb" id="bDash" data-k="up">衝刺</div>
+    <div id="tops"><div id="bMute">🔊</div><div id="bPause">❚❚</div></div>
+  </div>
+  <div id="title" class="scr on">
+    <h1><span class="o"><span class="r1">跑操場</span><br><span class="row2">大亂鬥</span></span><span class="w"><span class="r1">跑操場</span><br><span class="row2">大亂鬥</span></span><span class="f"><span class="r1">跑操場</span><br><span class="row2">大亂鬥</span></span>
+      <span class="spark" style="left:-26px;top:-10px">✦</span><span class="spark" style="right:-30px;top:96px;animation-delay:.4s">✦</span><span class="spark" style="left:30px;bottom:-14px;font-size:30px;animation-delay:.8s">✦</span></h1>
+    <div class="sub">繞操場跑三圈！<br>把一整群小怪、怪人、怪獸社長全部打飛！</div>
+    <button class="btn" id="bStart">開始遊戲</button>
+    <div class="keys">左邊香菇頭：左右換跑道、往上衝刺、往下減速<br>右邊按鈕：左打・右打・絕招・衝刺<br>電腦：方向鍵／WASD、Z 左打、C 右打、X 絕招</div>
+  </div>
+  <div id="select" class="scr">
+    <h2 class="pop big">選擇你的跑者</h2>
+    <div id="cards"></div>
+    <div style="margin-top:14px"><button class="btn" id="bGo">開跑！</button></div>
+  </div>
+  <div id="pause" class="scr">
+    <h2 class="pop big" style="font-size:56px;margin:0 0 20px;display:inline-block">暫停</h2>
+    <button class="btn g" id="bResume">繼續</button>
+    <button class="btn b" id="bQuit">回選角</button>
+  </div>
+  <div id="result" class="scr">
+    <h2 id="resT" class="pop big">終點！</h2>
+    <div id="resBody"></div>
+    <div><button class="btn g" id="bAgain">再跑一次</button><button class="btn b" id="bSel">換角色</button></div>
+  </div>
+  <div id="load">載入中…</div>
+</div>
+<script src="atlas.js"></script>
+<script src="game.js"></script>
+</body>
+</html>
