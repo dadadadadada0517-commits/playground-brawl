@@ -34,7 +34,15 @@ function loadUI() {
   $('ldRetry').style.display = wait > 20 ? 'inline-block' : 'none';
 }
 const ldTimer = setInterval(loadUI, 500);
-function loadImg(k, src) { return new Promise(r => { const im = new Image(); im.onload = () => { IMG[k] = im; r(); }; im.onerror = () => r(); im.src = src; }); }
+const decoded = (im, fn) => { im.decode ? im.decode().then(fn, fn) : fn(); };   // 先解碼好，第一次畫到這張圖才不會頓一下
+// PNG 一律先試旁邊的 .webp（tools/make_webp.py 產生，小很多），沒有那個檔或瀏覽器不支援才用原本的 PNG
+function loadPic(src, ok, fail) {
+  const im = new Image(), webp = src.replace(/\.png(\?|$)/, '.webp$1'); let fb = webp !== src;
+  im.onload = () => decoded(im, () => ok(im));
+  im.onerror = () => { if (fb) { fb = false; im.src = src; } else fail(); };
+  im.src = webp;
+}
+function loadImg(k, src) { return new Promise(r => loadPic(src, im => { IMG[k] = im; r(); }, r)); }
 
 // ================= 音效（ElevenLabs）／音樂（Suno） =================
 const SFX = {};
@@ -45,16 +53,29 @@ const SFX_NEW = {
   smack: 'crash', knock_out: 'ko', obstacle: 'hit', dodge: 'click', lap_bell: 'star', start_gun: 'round_start',
   sp_ten: 'charge', ten_launch: 'robot_beam', orb: 'shot', sp_syringe: 'summon', missile: 'shot', sp_cry: 'charge', sp_truck: 'truck',
 };
-function loadSfx() {
-  ['hit', 'melee', 'beam', 'truck', 'crash', 'shot', 'charge', 'ko', 'win', 'lose', 'round_start', 'click', 'star', 'summon', 'hurt', 'robot_beam'].forEach(k => { SFX[k] = new Audio('audio/' + k + '.mp3'); SFX[k].preload = 'auto'; });
-  for (const [k, fb] of Object.entries(SFX_NEW)) { const a = new Audio('audio/sfx/' + k + '.mp3'); a.preload = 'auto'; a.onerror = () => { SFX[k] = SFX[fb]; }; SFX[k] = a; }
-}
-// 倒數用的電子嗶聲（WebAudio 合成）：低音三聲，開跑時高音拉長
+// 音效：先用 WebAudio 把每個檔解碼成緩衝，播放時只接一個節點（手機上每次複製 Audio 元件會卡）；不支援或還沒解好時才退回 Audio 元件
 let actx = null;
+const AC = window.AudioContext || window.webkitAudioContext, SBUF = {}, SFB = {};
+function loadBuf(k, url, fb) {
+  if (!AC) return;
+  try {
+    actx = actx || new AC();
+    fetch(url).then(r => r.ok ? r.arrayBuffer() : Promise.reject()).then(b => new Promise((ok, no) => actx.decodeAudioData(b, ok, no))).then(buf => { SBUF[k] = buf; }).catch(() => { if (fb) SFB[k] = fb; });
+  } catch (_) { }
+}
+function loadSfx() {
+  const pre = AC ? 'none' : 'auto';
+  ['hit', 'melee', 'beam', 'truck', 'crash', 'shot', 'charge', 'ko', 'win', 'lose', 'round_start', 'click', 'star', 'summon', 'hurt', 'robot_beam'].forEach(k => { SFX[k] = new Audio('audio/' + k + '.mp3'); SFX[k].preload = pre; loadBuf(k, 'audio/' + k + '.mp3'); });
+  for (const [k, fb] of Object.entries(SFX_NEW)) { const a = new Audio('audio/sfx/' + k + '.mp3'); a.preload = pre; a.onerror = () => { SFX[k] = SFX[fb]; }; SFX[k] = a; loadBuf(k, 'audio/sfx/' + k + '.mp3', fb); }
+}
+// 手機要在使用者點過畫面後才能出聲：第一次點擊時把音效引擎叫醒
+function wakeAudio() { try { if (actx && actx.state === 'suspended') actx.resume(); } catch (_) { } }
+addEventListener('pointerdown', wakeAudio, true); addEventListener('touchend', wakeAudio, true); addEventListener('keydown', wakeAudio, true);
+// 倒數用的電子嗶聲（WebAudio 合成）：低音三聲，開跑時高音拉長
 function beep(freq, dur, go) {
   if (muted) return;
   try {
-    actx = actx || new (window.AudioContext || window.webkitAudioContext)(); if (actx.state === 'suspended') actx.resume();
+    actx = actx || new AC(); if (actx.state === 'suspended') actx.resume();
     const t0 = actx.currentTime, out = actx.createGain(); out.connect(actx.destination);
     out.gain.setValueAtTime(0, t0); out.gain.linearRampToValueAtTime(.28, t0 + .01);
     out.gain.setValueAtTime(.28, t0 + dur * .75); out.gain.exponentialRampToValueAtTime(.001, t0 + dur);
@@ -66,7 +87,13 @@ function beep(freq, dur, go) {
   } catch (_) { }
 }
 function sfx(k, vol, rate) {   // rate：播放速度（連音高一起變），同一個聲音連續出現才不會像機關槍
-  if (muted || sfxN > 8) return; const a = SFX[k]; if (!a) return;
+  if (muted || sfxN > 8) return;
+  const buf = SBUF[k] || SBUF[SFB[k]];
+  if (buf && actx && actx.state === 'running') {
+    try { const src = actx.createBufferSource(), gn = actx.createGain(); src.buffer = buf; if (rate) src.playbackRate.value = rate; gn.gain.value = vol == null ? .7 : vol; src.connect(gn); gn.connect(actx.destination); src.start(); sfxN++; setTimeout(() => sfxN = Math.max(0, sfxN - 1), 600); } catch (_) { }
+    return;
+  }
+  const a = SFX[k]; if (!a) return;
   try { const c = a.cloneNode(); c.volume = vol == null ? .7 : vol; if (rate) { c.preservesPitch = c.webkitPreservesPitch = c.mozPreservesPitch = false; c.playbackRate = rate; } sfxN++; setTimeout(() => sfxN = Math.max(0, sfxN - 1), 600); c.play().catch(() => { }); } catch (e) { }
 }
 function music(k) {
@@ -180,7 +207,8 @@ function buildObs() {
 let S = null, state = 'title', heroSel = 'witch', paused = false;
 const keys = {}, pressed = {};
 const joy = { x: 0, y: 0, on: false };
-let shake = 0, flash = 0, hitStop = 0;
+let shake = 0, flash = 0, hitStop = 0, hsGap = 9;
+function stopFor(v) { if (hsGap < .12 && v < .09) return; hitStop = Math.max(hitStop, v); }   // 連續命中時不要一下接一下地頓，看起來會像卡住
 let punchX = 0, punchY = 0, punchT = 9, zoomP = 0, smackN = 0;   // 命中時鏡頭沿攻擊方向推一下、微微放大；smackN：同一格的撞擊聲數量
 
 function makeRunner(key, isPlayer, lane, dist) {
@@ -209,7 +237,7 @@ function startRace() {
   }
   R.push(me);
   S = { R, me, t: 0, count: 3.4, fx: [], proj: [], nums: [], feed: [], camX: me.x * ROADW, bgOff: 0, placeOrder: [], over: 0, resultShown: false, msg: null, combo: 0, comboT: 0, bestCombo: 0, target: null, targetT: 0 };
-  state = 'race'; paused = false; camD = CAMD; zoomP = 0; punchT = 9; hitStop = 0;
+  state = 'race'; paused = false; camD = CAMD; zoomP = 0; punchT = 9; hitStop = 0; hsGap = 9;
   music('battle'); sfx('round_start');
 }
 
@@ -293,7 +321,7 @@ function knock(t, dir, pow, by, dmg, chain) {
     addNum(t, '-' + dmg, '#ff6b6b', false); smack(false);
     if (by) gainGauge(by, 8);
     hitBurst(t, false);
-    hitStop = Math.max(hitStop, .05); shake = Math.max(shake, .12); camPunch(dir, 7, .02);
+    stopFor(.05); shake = Math.max(shake, .12); camPunch(dir, 7, .02);
     if (Math.random() < .5) say(t, pick(['好痛！', '哇！', '可惡！', '別擋路！']), .8);
     if (navigator.vibrate) try { navigator.vibrate(20); } catch (_) { }
     return false;
@@ -314,7 +342,7 @@ function knock(t, dir, pow, by, dmg, chain) {
     t.x = clamp(t.x + dir * .03, -1.45, 1.45);
     addNum(t, '-' + dmg, by && by.isPlayer ? '#ffe14d' : '#ff6b6b', false); smack(false); hitBurst(t, false);
     if (mine && !chain) {
-      hitStop = Math.max(hitStop, .04); camPunch(dir, 3, .012); shake = Math.max(shake, .05);
+      stopFor(.04); camPunch(dir, 3, .012); shake = Math.max(shake, .05);
       if (navigator.vibrate) try { navigator.vibrate(15); } catch (_) { }
     }
     if (t.isHero && Math.random() < .25) say(t, pick(t.d.hurtLines));
@@ -322,7 +350,7 @@ function knock(t, dir, pow, by, dmg, chain) {
   }
   // 打飛：跟著打人的那一方一起往前飛（相對速度慢慢衰減），在畫面裡看得到他飛出去、落地、滑行，再被追過
   const carried = !t.isPlayer && !!by && by.isPlayer;   // 只有玩家打飛的才往前帶（為了留在畫面裡）；對手互毆照原本的算法，不然整群會跑得比原版快
-  t.stagN = 0; t.stun = 0; t.preSp = null;
+  t.stagN = 0; t.stun = 0; t.preSp = null; t.aura = 0; t.auraOn = false; t.auraPop = 0;
   t.ko = { t: out ? (t.isPlayer ? 2.2 : 3.2) : 1.1 + pow * .2, h: 0, vh: (out ? 1900 : 1300) * (fin ? 1.25 : 1) * pow / Math.max(1, t.scale * .9), vx: dir * (carried ? .75 : 1.5) * pow, spin: 0, dir, out,
     by: carried ? by : null, rel: out || fin ? 1500 : 1100, bowl: !!by && by.isPlayer && !chain };
   if (carried) { t.speed = by.speed + t.ko.rel; t.ko.t += t.ko.vh / 1800; } else t.speed *= .25;   // 空中是被帶著往前飛（不算落後），倒地時間補上飛行時間，被打飛的代價才跟原本一樣
@@ -347,7 +375,7 @@ function knock(t, dir, pow, by, dmg, chain) {
   hitBurst(t, big);
   if (mine && !chain) {                                                // 打擊感：依輕重分級的停頓、有方向的鏡頭位移、手機震動
     const top = out && heavyT;
-    hitStop = Math.max(hitStop, top ? .1 : big ? .07 : .05);
+    stopFor(top ? .1 : big ? .07 : .05);
     if (by && by.isPlayer) camPunch(dir, top ? 9 : big ? 6 : 4, top ? .035 : .02);
     if (navigator.vibrate) try { navigator.vibrate(out ? 45 : 25); } catch (_) { }
   }
@@ -501,6 +529,10 @@ function updateRunner(r, dt, inp) {
   const sprinting = inp.up && !r.tired && !r.sp && !r.finished;
   if (sprinting) { r.stam -= 24 * (r.d.stamUse || 1) * dt; if (r.stam <= 0) { r.stam = 0; r.tired = true; } }
   else { r.stam = Math.min(100, r.stam + 15 * (r.d.stamRegen || 1) * dt); if (r.tired && r.stam >= 35) r.tired = false; }
+  const auraOn = sprinting || r.boost > 0;   // 衝刺氣場：起跑那一下爆開（光圈＋氣焰放大），之後貼著身體燒
+  if (auraOn && !r.auraOn && (r.aura || 0) < .3) { r.auraPop = 1; if (r.isPlayer) { zoomP = Math.max(zoomP, .018); sfx('wind', .3, 1.3); } }
+  r.auraOn = auraOn; r.aura = clamp((r.aura || 0) + (auraOn ? dt * 6 : -dt * 3.5), 0, 1);
+  if (r.auraPop > 0) r.auraPop = Math.max(0, r.auraPop - dt * 2.8);
   let tgt = r.cruise;
   if (sprinting) tgt = r.isPlayer ? 10400 : r.cruise + 2400;
   if (inp.down) tgt = 3800;
@@ -580,12 +612,12 @@ function update(dt) {
   else if (pressed.atkl || pressed.atkr) me.queuedSide = pressed.atkr ? 1 : -1;
   punchT += dt; smackN = 0;
   if (hitStop > 0) {                                                   // 打中瞬間停頓一下（打擊感）：人和跑道凍住，爆點、數字、鏡頭照常演
-    hitStop -= dt;
+    hitStop -= dt; hsGap = 0;
     for (const f of S.fx) if (f.fol) f.t = Math.min(f.life * .98, f.t + dt);
     for (const n of S.nums) n.t = Math.min(.85, n.t + dt);
     return;
   }
-  zoomP *= Math.pow(.00002, dt);
+  zoomP *= Math.pow(.00002, dt); hsGap += dt;
   S.t += dt;
   const pin = me.finished ? { up: false, down: false, steer: 0 } : playerInput();
   if (!me.finished) {
@@ -684,29 +716,37 @@ function computeSegs() {
   for (let n = 0; n < DD; n++) { const seg = segAt(baseIdx + n), z1 = (n - basePct) * SEG; P.push({ seg, z1, z2: z1 + SEG, x1: x, x2: x + dx }); x += dx; dx += seg.curve; }
 }
 function curveAt(rel) { const t = rel / SEG + basePct, n = Math.floor(t); if (n < 0 || n >= P.length) return null; const p = P[n]; return lerp(p.x1, p.x2, t - n); }
-function quadLR(c, x1, y1, w1, a, b, x2, y2, w2) { g.fillStyle = c; g.beginPath(); g.moveTo(x1 + a * w1, y1); g.lineTo(x2 + a * w2, y2); g.lineTo(x2 + b * w2, y2); g.lineTo(x1 + b * w1, y1); g.closePath(); g.fill(); }
+// 跑道原本每一段、每一條顏色各填一次，一格畫面要填兩千次，手機會卡。改成同顏色先收集、一次填完（約二十次）。
+const RB = [{}, {}, {}, {}, {}, {}];   // 由下往上的圖層：草地、黑外框、紅土、白底、彩色跑道、起跑格紋
+function qAdd(L, c, x1, y1, w1, a, b, x2, y2, w2) { (RB[L][c] || (RB[L][c] = [])).push(x1 + a * w1, y1, x2 + a * w2, y2, x2 + b * w2, y2, x1 + b * w1, y1); }
 function drawRoad() {
   for (let n = P.length - 1; n >= 0; n--) {
     const p = P[n]; if (p.z2 <= 30) continue;
     const a = scr(p.x1, Math.max(p.z1, 30), 0), b = scr(p.x2, p.z2, 0);
     if (b.y >= H + 2) continue;
     const w1 = ROADW * a.s * K, w2 = ROADW * b.s * K, alt = Math.floor(p.seg.i / 6) % 2, si = p.seg.i;
-    g.fillStyle = alt ? '#3f8f3a' : '#4a9e43'; g.fillRect(0, b.y, W, a.y - b.y + 1);
-    quadLR('#2a0a06', a.x, a.y, w1, -1.34, 1.34, b.x, b.y, w2);                 // 粗黑外框（卡通感）
-    quadLR(alt ? '#b5523a' : '#c45d43', a.x, a.y, w1, -1.3, 1.3, b.x, b.y, w2);
-    quadLR('#fafafa', a.x, a.y, w1, -1.2, 1.2, b.x, b.y, w2);
-    for (let i = 0; i < LANES; i++) { const l0 = -1.16 + i * (2.32 / LANES); quadLR(alt ? LANE_COL[i] : LANE_COL2[i], a.x, a.y, w1, l0 + .014, l0 + 2.32 / LANES - .014, b.x, b.y, w2); }
-    if (si < 3) for (let c = 0; c < 16; c++) quadLR((c + si) % 2 ? '#111' : '#fff', a.x, a.y, w1, -1.16 + c * 2.32 / 16, -1.16 + (c + 1) * 2.32 / 16, b.x, b.y, w2);
+    const gc = alt ? '#3f8f3a' : '#4a9e43'; (RB[0][gc] || (RB[0][gc] = [])).push(0, b.y, W, b.y, W, a.y + 1, 0, a.y + 1);
+    qAdd(1, '#2a0a06', a.x, a.y, w1, -1.34, 1.34, b.x, b.y, w2);                 // 粗黑外框（卡通感）
+    qAdd(2, alt ? '#b5523a' : '#c45d43', a.x, a.y, w1, -1.3, 1.3, b.x, b.y, w2);
+    qAdd(3, '#fafafa', a.x, a.y, w1, -1.2, 1.2, b.x, b.y, w2);
+    for (let i = 0; i < LANES; i++) { const l0 = -1.16 + i * (2.32 / LANES); qAdd(4, alt ? LANE_COL[i] : LANE_COL2[i], a.x, a.y, w1, l0 + .014, l0 + 2.32 / LANES - .014, b.x, b.y, w2); }
+    if (si < 3) for (let c = 0; c < 16; c++) qAdd(5, (c + si) % 2 ? '#111' : '#fff', a.x, a.y, w1, -1.16 + c * 2.32 / 16, -1.16 + (c + 1) * 2.32 / 16, b.x, b.y, w2);
+  }
+  for (const layer of RB) for (const c in layer) {
+    const q = layer[c]; if (!q.length) continue;
+    g.fillStyle = c; g.beginPath();
+    for (let i = 0; i < q.length; i += 8) { g.moveTo(q[i], q[i + 1]); g.lineTo(q[i + 2], q[i + 3]); g.lineTo(q[i + 4], q[i + 5]); g.lineTo(q[i + 6], q[i + 7]); g.closePath(); }
+    g.fill(); q.length = 0;
   }
 }
 // ---- GPT 圖集（atlas.js + img/sheets/*.png）：每格有腳底錨點 ----
-const FR = {}, VER = '20261208-feel';   // 圖集改版時換這個字串，玩家的瀏覽器才不會拿舊圖配新的切格座標
+const FR = {}, VER = '20261208-run8';   // 圖集改版時換這個字串，玩家的瀏覽器才不會拿舊圖配新的切格座標
 function loadAtlas() {
   if (typeof ATLAS === 'undefined') return Promise.resolve();
   const sheets = {};
   for (const [n, [sh, x, y, w, h, ax, ay]] of Object.entries(ATLAS)) { (sheets[sh] = sheets[sh] || []).push([n, x, y, w, h, ax, ay]); }
   return Promise.all(Object.entries(sheets).map(([sh, arr]) => track(new Promise(r => {
-    const im = new Image(); im.onload = () => { for (const [n, x, y, w, h, ax, ay] of arr) FR[n] = { im, x, y, w, h, ax, ay, sh }; r(); }; im.onerror = () => r(); im.src = 'img/sheets/' + sh + '.png?v=' + VER;
+    loadPic('img/sheets/' + sh + '.png?v=' + VER, im => { for (const [n, x, y, w, h, ax, ay] of arr) FR[n] = { im, x, y, w, h, ax, ay, sh }; r(); }, r);
   }), Math.max(...arr.map(a => a[1] + a[3])) * Math.max(...arr.map(a => a[2] + a[4]))))).then(normSheets);   // 權重＝這張圖的像素面積
 }
 // GPT 每張圖的人物大小不一：攻擊／絕招圖以跑步圖的身高為準，避免出招時突然變小或變大
@@ -799,6 +839,7 @@ function drawRunner(r, sx, sy, s) {
   if (r.hitT > 0) sx += (Math.random() - .5) * 640 * r.scale * s * K * .09;      // 被打中：抖一下
   const shs = 1 / (1 + h * s * K / hs * 1.6);   // 飛得越高影子越小
   g.fillStyle = '#00000080'; g.beginPath(); g.ellipse(sx, sy, (fr.truck ? hs * .9 : hs * .26) * shs, (fr.truck ? hs * .18 : hs * .065) * shs, 0, 0, 7); g.fill();   // 腳下的影子：小而清楚，人物像踩在地上
+  if (r.aura > .02 && !r.ko && !r.sp && !fr.truck && (r.isPlayer || r.type !== 'minion')) drawAura(sx, sy, hs, r.aura * (r.isPlayer ? 1 : .6), S.t + r.scale * 7, r.auraPop || 0, r.boost > 0);
   if (r.sp && r.sp.kind === 'ten') {      // 豪鬼主任：背後的「天」與粉紅氣場
     const a = Math.min(1, r.sp.t * 2) * (r.sp.t > r.sp.dur - .4 ? (r.sp.dur - r.sp.t) / .4 : 1), pulse = 1 + Math.sin(r.sp.t * 18) * .04;
     const by = sy - (fr.fly ? hs * .45 + Math.sin(r.anim * 2) * hs * .04 : 0);   // 飛起來時光暈跟著她
@@ -854,6 +895,49 @@ function drawRunner(r, sx, sy, s) {
   }
   if (r.say) drawBubble(r.say.t, sx, topY - (r.type === 'minion' ? 0 : 14), r.isPlayer);
 }// 小編哭哭衝刺：紙袋兩側噴出兩道大水波眼淚，往外甩、往後落，波紋一直流動
+// 衝刺氣場：一圈往上竄的鋸齒氣焰包住人物（外層金黃、內層亮白），鋸齒一直往上流動。
+// a：強度 0～1；pop：剛爆氣的那一下（1→0），氣焰放大、腳下一圈光圈往外擴；hot：打倒人後的加速，顏色更亮更高
+function drawAura(sx, sy, hs, a, t, pop, hot) {
+  const HH = hs * (1.34 + (hot ? .14 : 0) + pop * .35), WW = hs * (.4 + (hot ? .04 : 0) + pop * .18);
+  // 一層氣焰＝水滴形的本體＋兩側一道道往上竄的火舌，整層一次填色（重疊的地方不會變深）
+  const layer = (k, ph, sway, nT) => {
+    const H2 = HH * k, W2 = WW * k, by = sy + hs * .05, tipX = sx + sway * hs;
+    g.beginPath(); g.moveTo(sx, by);
+    g.bezierCurveTo(sx - W2 * 1.55, by, sx - W2 * 1.15, by - H2 * .55, tipX, by - H2);
+    g.bezierCurveTo(sx + W2 * 1.15, by - H2 * .55, sx + W2 * 1.55, by, sx, by); g.closePath();
+    for (let side = -1; side <= 1; side += 2) for (let i = 0; i < nT; i++) {
+      const v = ((i + (side > 0 ? .5 : 0)) / nT + ph) % 1, sz = Math.pow(Math.sin(Math.PI * v), .6) * (.75 + .25 * Math.sin(i * 5.1 + side)) * hs * k;
+      const w = W2 * 1.02 * Math.pow(Math.sin(Math.PI * Math.pow(.08 + v * .84, .72)), .9), bx = sx + side * w * .86 + sway * v * v * hs, y = by - (.06 + v * .8) * H2;
+      g.moveTo(bx - side * sz * .06, y + sz * .16);
+      g.quadraticCurveTo(bx + side * sz * .2, y + sz * .02, bx + side * sz * .13, y - sz * .34);   // 外緣鼓出去再收到尖端
+      g.quadraticCurveTo(bx + side * sz * .02, y - sz * .12, bx - side * sz * .1, y - sz * .2);     // 內緣彎回本體
+      g.closePath();
+    }
+  };
+  g.save(); g.lineJoin = 'round';
+  if (pop > 0) {   // 爆氣光圈：貼著地面往外擴的橢圓
+    const q = 1 - pop, rx = hs * (.35 + q * 1.5);
+    g.globalAlpha = pop * a; g.strokeStyle = '#fff6b0'; g.lineWidth = 2 + pop * hs * .05;
+    g.beginPath(); g.ellipse(sx, sy, rx, rx * .26, 0, 0, 7); g.stroke();
+    g.globalAlpha = pop * a * .5; g.strokeStyle = '#ffd22e'; g.lineWidth = 1.5 + pop * hs * .025;
+    g.beginPath(); g.ellipse(sx, sy, rx * .7, rx * .7 * .26, 0, 0, 7); g.stroke();
+  }
+  const ph = t * .9, sway = Math.sin(t * 6.3) * .04, fl = 1 + Math.sin(t * 31) * .025;   // fl：整體微微閃動
+  layer(1.07 * fl, ph, sway, 4);                                   // 最外一圈亮邊：在任何顏色的跑道上都看得出輪廓
+  g.globalAlpha = a * .8; g.fillStyle = '#fffbe0'; g.fill();
+  layer(fl, ph, sway, 4);
+  g.globalAlpha = a * (.62 + pop * .2); g.fillStyle = hot ? '#ffb412' : '#ff9d00'; g.fill();
+  layer(.82 * fl, ph * 1.3 + .3, sway * .7, 3);
+  g.globalAlpha = a * (.6 + pop * .2); g.fillStyle = hot ? '#ffe45c' : '#ffd21e'; g.fill();
+  layer(.62, ph * 1.7 + .6, -sway * .5, 3);
+  g.globalAlpha = a * (.55 + pop * .3); g.fillStyle = '#fffbd6'; g.fill();
+  g.strokeStyle = '#fffbe0'; g.lineCap = 'round'; g.lineWidth = Math.max(1.5, hs * .014);   // 幾道往上竄的亮線
+  for (let i = 0; i < 5; i++) {
+    const p = (t * 1.9 + i * .37) % 1, x = sx + Math.sin(i * 2.4 + 1) * WW * 1.05, y = sy - p * HH * .9;
+    g.globalAlpha = a * (1 - p) * .85; g.beginPath(); g.moveTo(x, y); g.lineTo(x, y - hs * .1); g.stroke();
+  }
+  g.restore();
+}
 function drawTearStreams(cx, footY, hs, t, a) {
   if (a <= 0) return;
   const headY = footY - hs * .8, N = 22;
@@ -983,7 +1067,7 @@ function drawEntities() {
         }
       }
       else if (f.k === 'star' || f.k === 'boom') {
-        const rr = (f.k === 'boom' ? 260 : 200) * (0.6 + f.t * 2) * u;
+        const rr = Math.min(64, (f.k === 'boom' ? 260 : 200) * (0.6 + f.t * 2) * u);   // 靠近鏡頭時不要放大到蓋住主角
         if (!drawFxImg('boom', sx, yy, rr * 2.2, a, 0, ph)) { g.globalAlpha = a; g.fillStyle = '#ffd54f'; g.beginPath(); for (let i = 0; i < 16; i++) { const an = i / 16 * Math.PI * 2, rad = i % 2 ? rr * .45 : rr; g.lineTo(sx + Math.cos(an) * rad, yy + Math.sin(an) * rad); } g.fill(); g.globalAlpha = 1; }
       }
       else if (f.k === 'tag') {   // 被打的人頭上彈出字卡：重擊！／擊破！／秒殺！
@@ -1228,7 +1312,7 @@ function buildSelect() {
   const box = $('cards'); box.innerHTML = '';
   for (const k of HEROES) {
     const h = CH[k], d = document.createElement('div'); d.className = 'card' + (k === heroSel ? ' sel' : '');
-    d.innerHTML = `<img src="${h.port}"><div class="nm pop">${h.name}</div><div class="mv">${h.desc}</div>`;
+    d.innerHTML = `<img src="${(IMG['port_' + k] || {}).src || h.port}"><div class="nm pop">${h.name}</div><div class="mv">${h.desc}</div>`;   // 用載入時已經抓好的那張（webp），不要再抓一次 PNG
     d.onclick = () => { heroSel = k; sfx('click'); document.querySelectorAll('.card').forEach(c => c.classList.remove('sel')); d.classList.add('sel'); };
     box.appendChild(d);
   }
