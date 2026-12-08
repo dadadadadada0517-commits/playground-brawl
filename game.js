@@ -24,14 +24,17 @@ const laneX = i => -1 + (2 * i + 1) / LANES;
 // ================= 圖片 =================
 const IMG = {};
 // ---- 載入進度：每個檔案照大小給權重（大圖佔比多），進度條才不會一下衝到九成又卡住 ----
-let ldTot = 0, ldGot = 0, ldLast = performance.now(), ldDone = false;
+let ldTot = 0, ldGot = 0, ldLast = performance.now(), ldDone = false, ldStep = 0;
 function track(p, wt) { ldTot += wt; return p.then(v => { ldGot += wt; ldLast = performance.now(); loadUI(); return v; }); }
 function loadUI() {
   if (ldDone) return;
   const pct = ldTot ? Math.min(100, Math.floor(ldGot / ldTot * 100)) : 0, wait = (performance.now() - ldLast) / 1000;
   $('ldFill').style.width = pct + '%'; $('ldPct').textContent = pct + '%';
-  $('ldTip').textContent = wait > 20 ? '等很久了，可能是網路斷了' : wait > 6 ? '網路比較慢，還在載入中…' : '第一次要下載圖檔，之後再開就快了';
+  $('ldTip').textContent = wait > 20 ? '等很久了，可能是網路斷了' : wait > 6 ? '網路比較慢，還在載入中…' : '第一次要下載圖檔，之後再開就快了（點一下可開音效）';
   $('ldRetry').style.display = wait > 20 ? 'inline-block' : 'none';
+  // 載入進度每跨越 25% / 50% / 75% 時，若音訊已解鎖則發出輕快上升提示音
+  const step = Math.floor(pct / 25);
+  if (step > ldStep && step <= 3) { ldStep = step; if (actx && actx.state === 'running') beep([523, 659, 784][step - 1], .09); }
 }
 const ldTimer = setInterval(loadUI, 500);
 const decoded = (im, fn) => { im.decode ? im.decode().then(fn, fn) : fn(); };   // 先解碼好，第一次畫到這張圖才不會頓一下
@@ -68,8 +71,21 @@ function loadSfx() {
   ['hit', 'melee', 'beam', 'truck', 'crash', 'shot', 'charge', 'ko', 'win', 'lose', 'round_start', 'click', 'star', 'summon', 'hurt', 'robot_beam'].forEach(k => { SFX[k] = new Audio('audio/' + k + '.mp3'); SFX[k].preload = pre; loadBuf(k, 'audio/' + k + '.mp3'); });
   for (const [k, fb] of Object.entries(SFX_NEW)) { const a = new Audio('audio/sfx/' + k + '.mp3'); a.preload = pre; a.onerror = () => { SFX[k] = SFX[fb]; }; SFX[k] = a; loadBuf(k, 'audio/sfx/' + k + '.mp3', fb); }
 }
-// 手機要在使用者點過畫面後才能出聲：第一次點擊時把音效引擎叫醒
-function wakeAudio() { try { if (actx && actx.state === 'suspended') actx.resume(); } catch (_) { } }
+// 手機要在使用者點過畫面後才能出聲：第一次點擊時把音效引擎叫醒，並在讀取／標題／選角畫面補播音樂或提示音
+let audioUnlocked = false;
+function wakeAudio() {
+  try {
+    actx = actx || (AC ? new AC() : null);
+    if (actx && actx.state === 'suspended') actx.resume();
+    if (!audioUnlocked && !muted) {
+      audioUnlocked = true;
+      if (!ldDone) beep(587, .09);   // 讀取中點螢幕：立刻給一聲清脆回饋音
+      else if (state === 'title' || state === 'select') { if (!musicEl) music('title'); else if (musicEl.paused) musicEl.play().catch(() => { }); }
+    } else if (!muted && musicEl && musicEl.paused && !paused && (state === 'title' || state === 'select')) {
+      musicEl.play().catch(() => { });
+    }
+  } catch (_) { }
+}
 addEventListener('pointerdown', wakeAudio, true); addEventListener('touchend', wakeAudio, true); addEventListener('keydown', wakeAudio, true);
 // 倒數用的電子嗶聲（WebAudio 合成）：低音三聲，開跑時高音拉長
 function beep(freq, dur, go) {
@@ -1308,23 +1324,29 @@ function showResult() {
   $('result').classList.add('on'); $('ctl').classList.remove('on');
   state = 'result';
 }
+const HERO_SEL_SFX = { witch: 'broom', principal: 'laser', editor: 'water', coach: 'spray' };
 function buildSelect() {
   const box = $('cards'); box.innerHTML = '';
   for (const k of HEROES) {
     const h = CH[k], d = document.createElement('div'); d.className = 'card' + (k === heroSel ? ' sel' : '');
     d.innerHTML = `<img src="${(IMG['port_' + k] || {}).src || h.port}"><div class="nm pop">${h.name}</div><div class="mv">${h.desc}</div>`;   // 用載入時已經抓好的那張（webp），不要再抓一次 PNG
-    d.onclick = () => { heroSel = k; sfx('click'); document.querySelectorAll('.card').forEach(c => c.classList.remove('sel')); d.classList.add('sel'); };
+    d.onclick = () => {
+      heroSel = k;
+      sfx('click', .65);
+      if (HERO_SEL_SFX[k]) sfx(HERO_SEL_SFX[k], .75, 1.05);   // 切換不同角色播放專屬招牌音效
+      document.querySelectorAll('.card').forEach(c => c.classList.remove('sel')); d.classList.add('sel');
+    };
     box.appendChild(d);
   }
 }
 function go() {
-  sfx('click'); $('select').classList.remove('on'); $('result').classList.remove('on');
+  sfx('lap_bell', .7); $('select').classList.remove('on'); $('result').classList.remove('on');
   IMG.port = IMG['port_' + heroSel];
   $('ctl').classList.add('on');
   startRace();
 }
-function toSelect() { $('result').classList.remove('on'); $('pause').classList.remove('on'); $('ctl').classList.remove('on'); S = null; state = 'select'; paused = false; $('select').classList.add('on'); buildSelect(); music('title'); }
-$('bStart').onclick = () => { sfx('click'); $('title').classList.remove('on'); $('select').classList.add('on'); state = 'select'; buildSelect(); music('title'); };
+function toSelect() { sfx('click', .7); $('result').classList.remove('on'); $('pause').classList.remove('on'); $('ctl').classList.remove('on'); S = null; state = 'select'; paused = false; $('select').classList.add('on'); buildSelect(); music('title'); }
+$('bStart').onclick = () => { sfx('star', .75); $('title').classList.remove('on'); $('select').classList.add('on'); state = 'select'; buildSelect(); if (!musicEl || curMusic !== 'title') music('title'); };
 $('bGo').onclick = go;
 $('bAgain').onclick = go;
 $('bSel').onclick = toSelect;
@@ -1351,10 +1373,19 @@ function loop(now) {
   requestAnimationFrame(loop);
 }
 const PORTS = { minion: 'img/p_minion.png', rhino: 'img/p_rhino.png', typhoon: 'img/p_typhoon.png', virus: 'img/p_virus.png', president: 'img/p_shacho.png', witch: 'img/p_witch.png', principal: 'img/p_principal.png', editor: 'img/p_editor.png', coach: 'img/p_coach.png' };
+loadSfx();   // 提早載入音效，讓讀取完成與選角立刻有聲
 Promise.all([
   loadAtlas(),
   track(loadImg('bg', 'img/bg_school.jpg'), 350000), track(loadImg('bg_far', 'img/bg_far.jpg'), 150000),
   ...Object.entries(PORTS).map(([k, u]) => track(loadImg('port_' + k, u), 100000)),
-]).then(() => { ldDone = true; clearInterval(ldTimer); loadSfx(); $('load').style.display = 'none'; requestAnimationFrame(loop); });
+]).then(() => {
+  ldDone = true; clearInterval(ldTimer); $('load').style.display = 'none';
+  if (!muted) {
+    sfx('star', .75);
+    if (actx && actx.state === 'running') { beep(784, .11); setTimeout(() => beep(1046, .18), 95); }
+    music('title');
+  }
+  requestAnimationFrame(loop);
+});
 $('ldRetry').onclick = () => location.reload();
 loadUI();
