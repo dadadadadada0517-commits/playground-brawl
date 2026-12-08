@@ -201,6 +201,26 @@ function startRace() {
 }
 
 // ================= 輸入：鍵盤、左邊香菇頭、右邊四顆按鈕 =================
+// 部分手機瀏覽器會在 touchend 啟動雙點縮放。戰鬥按鍵已透過 pointer 事件處理。
+let lastTap = null;
+document.addEventListener('touchend', e => {
+  const point = e.changedTouches[0];
+  if (!point || !e.cancelable) return;
+  const previous = lastTap;
+  lastTap = { x: point.clientX, y: point.clientY, time: e.timeStamp };
+  if (e.target.closest('#joy,.rb') || e.touches.length) {
+    e.preventDefault();
+    return;
+  }
+  if (previous && e.timeStamp - previous.time < 350 &&
+      Math.hypot(point.clientX - previous.x, point.clientY - previous.y) < 40) {
+    e.preventDefault();
+    // 取消瀏覽器合成的 click 後，仍讓實際點到的選單按鈕收到第二下。
+    const button = e.target.closest('button,.card,#bPause,#bMute');
+    if (button && button.contains(document.elementFromPoint(point.clientX, point.clientY))) button.click();
+  }
+}, { passive: false });
+document.addEventListener('dblclick', e => e.preventDefault());
 const KEYMAP = { ArrowLeft: 'left', KeyA: 'left', ArrowRight: 'right', KeyD: 'right', ArrowUp: 'up', KeyW: 'up', ArrowDown: 'down', KeyS: 'down', KeyZ: 'atkl', KeyJ: 'atkl', KeyC: 'atkr', KeyL: 'atkr', KeyX: 'sp', KeyK: 'sp', Space: 'sp', ShiftLeft: 'up', Escape: 'esc', KeyP: 'esc', KeyM: 'mute' };
 addEventListener('keydown', e => { const k = KEYMAP[e.code]; if (!k) return; e.preventDefault(); if (!keys[k]) pressed[k] = true; keys[k] = true; });
 addEventListener('keyup', e => { const k = KEYMAP[e.code]; if (!k) return; keys[k] = false; });
