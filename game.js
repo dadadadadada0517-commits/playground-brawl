@@ -104,19 +104,28 @@ function beep(freq, dur, go) {
 }
 function sfx(k, vol, rate) {   // rate：播放速度（連音高一起變），同一個聲音連續出現才不會像機關槍
   if (muted || sfxN > 8) return;
+  const v = vol == null ? .7 : vol;
   const buf = SBUF[k] || SBUF[SFB[k]];
   if (buf && actx && actx.state === 'running') {
-    try { const src = actx.createBufferSource(), gn = actx.createGain(); src.buffer = buf; if (rate) src.playbackRate.value = rate; gn.gain.value = vol == null ? .7 : vol; src.connect(gn); gn.connect(actx.destination); src.start(); sfxN++; setTimeout(() => sfxN = Math.max(0, sfxN - 1), 600); } catch (_) { }
+    try { const src = actx.createBufferSource(), gn = actx.createGain(); src.buffer = buf; if (rate) src.playbackRate.value = rate; gn.gain.value = v; src.connect(gn); gn.connect(actx.destination); src.start(); sfxN++; setTimeout(() => sfxN = Math.max(0, sfxN - 1), 600); } catch (_) { }
     return;
   }
   const a = SFX[k]; if (!a) return;
-  try { const c = a.cloneNode(); c.volume = vol == null ? .7 : vol; if (rate) { c.preservesPitch = c.webkitPreservesPitch = c.mozPreservesPitch = false; c.playbackRate = rate; } sfxN++; setTimeout(() => sfxN = Math.max(0, sfxN - 1), 600); c.play().catch(() => { }); } catch (e) { }
+  try { const c = a.cloneNode(); c.volume = clamp(v, 0, 1); if (rate) { c.preservesPitch = c.webkitPreservesPitch = c.mozPreservesPitch = false; c.playbackRate = rate; } sfxN++; setTimeout(() => sfxN = Math.max(0, sfxN - 1), 600); c.play().catch(() => { }); } catch (e) { }
+}
+let duckTimer = 0;
+function duckMusic(dur) {   // 選角／按鈕播音效時短暫壓低背景音樂，讓音效更清楚響亮
+  if (!musicEl || muted) return;
+  const base = curMusic === 'title' ? .26 : .45;
+  musicEl.volume = base * .45;
+  clearTimeout(duckTimer);
+  duckTimer = setTimeout(() => { if (musicEl) musicEl.volume = curMusic === 'title' ? .26 : .45; }, (dur || .55) * 1000);
 }
 function music(k) {
   curMusic = k;
   if (musicEl) { musicEl.pause(); musicEl = null; }
   if (!k || muted) return;
-  musicEl = new Audio('audio/m_' + k + '.mp3'); musicEl.loop = k !== 'victory' && k !== 'defeat'; musicEl.volume = .45; musicEl.play().catch(() => { });
+  musicEl = new Audio('audio/m_' + k + '.mp3'); musicEl.loop = k !== 'victory' && k !== 'defeat'; musicEl.volume = k === 'title' ? .26 : .45; musicEl.play().catch(() => { });
 }
 
 // ================= 角色資料 =================
@@ -1324,7 +1333,7 @@ function showResult() {
   $('result').classList.add('on'); $('ctl').classList.remove('on');
   state = 'result';
 }
-const HERO_SEL_SFX = { witch: 'broom', principal: 'laser', editor: 'water', coach: 'spray' };
+const HERO_SEL_SFX = { witch: ['broom', 1.9], principal: ['laser', 1.75], editor: ['water', 1.9], coach: ['spray', 2.0] };
 function buildSelect() {
   const box = $('cards'); box.innerHTML = '';
   for (const k of HEROES) {
@@ -1332,21 +1341,23 @@ function buildSelect() {
     d.innerHTML = `<img src="${(IMG['port_' + k] || {}).src || h.port}"><div class="nm pop">${h.name}</div><div class="mv">${h.desc}</div>`;   // 用載入時已經抓好的那張（webp），不要再抓一次 PNG
     d.onclick = () => {
       heroSel = k;
-      sfx('click', .65);
-      if (HERO_SEL_SFX[k]) sfx(HERO_SEL_SFX[k], .75, 1.05);   // 切換不同角色播放專屬招牌音效
+      duckMusic(.6);
+      sfx('click', 1.4);
+      const hs = HERO_SEL_SFX[k];
+      if (hs) sfx(hs[0], hs[1], 1.05);   // 切換不同角色播放響亮的專屬招牌音效
       document.querySelectorAll('.card').forEach(c => c.classList.remove('sel')); d.classList.add('sel');
     };
     box.appendChild(d);
   }
 }
 function go() {
-  sfx('lap_bell', .7); $('select').classList.remove('on'); $('result').classList.remove('on');
+  sfx('lap_bell', 1.45); $('select').classList.remove('on'); $('result').classList.remove('on');
   IMG.port = IMG['port_' + heroSel];
   $('ctl').classList.add('on');
   startRace();
 }
-function toSelect() { sfx('click', .7); $('result').classList.remove('on'); $('pause').classList.remove('on'); $('ctl').classList.remove('on'); S = null; state = 'select'; paused = false; $('select').classList.add('on'); buildSelect(); music('title'); }
-$('bStart').onclick = () => { sfx('star', .75); $('title').classList.remove('on'); $('select').classList.add('on'); state = 'select'; buildSelect(); if (!musicEl || curMusic !== 'title') music('title'); };
+function toSelect() { sfx('click', 1.35); $('result').classList.remove('on'); $('pause').classList.remove('on'); $('ctl').classList.remove('on'); S = null; state = 'select'; paused = false; $('select').classList.add('on'); buildSelect(); music('title'); }
+$('bStart').onclick = () => { duckMusic(.5); sfx('star', 1.5); $('title').classList.remove('on'); $('select').classList.add('on'); state = 'select'; buildSelect(); if (!musicEl || curMusic !== 'title') music('title'); };
 $('bGo').onclick = go;
 $('bAgain').onclick = go;
 $('bSel').onclick = toSelect;
