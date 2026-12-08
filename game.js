@@ -14,7 +14,8 @@ const FONT = '"DFPZongYiW9-B5","DFZongYiW9-B5","GenYoGothic TW TTF Heavy","Micro
 // ================= 世界參數 =================
 const SEG = 200, DD = 210, CAMD = 0.84, Y0 = 340, LAPS = 3;
 const PZ = 660, CAMH = 1180, ROADW = 1000;   // 主角腳底約在 y≈745（畫面下方 78%，前方看得到一長段路）、身高約 220px
-const UNIT = 13.3;                          // 精靈圖 1 game px = 13.3 世界單位
+let camD = CAMD;                            // 鏡頭視角：衝刺、加速時稍微變廣（人物略縮、看得更遠），速度感才出得來
+const UNIT = 13.3;                        // 精靈圖 1 game px = 13.3 世界單位
 const LANES = 6;
 const LANE_COL = ['#e53935', '#fb8c00', '#fdd835', '#43a047', '#1e88e5', '#8e24aa'];   // 彩色跑道（內→外）
 const LANE_COL2 = ['#cf3330', '#ee8100', '#f2c62f', '#3c963f', '#1b7bd0', '#7f20a0'];
@@ -53,9 +54,9 @@ function beep(freq, dur, go) {
     }
   } catch (_) { }
 }
-function sfx(k, vol) {
+function sfx(k, vol, rate) {   // rate：播放速度（連音高一起變），同一個聲音連續出現才不會像機關槍
   if (muted || sfxN > 8) return; const a = SFX[k]; if (!a) return;
-  try { const c = a.cloneNode(); c.volume = vol == null ? .7 : vol; sfxN++; setTimeout(() => sfxN = Math.max(0, sfxN - 1), 600); c.play().catch(() => { }); } catch (e) { }
+  try { const c = a.cloneNode(); c.volume = vol == null ? .7 : vol; if (rate) { c.preservesPitch = c.webkitPreservesPitch = c.mozPreservesPitch = false; c.playbackRate = rate; } sfxN++; setTimeout(() => sfxN = Math.max(0, sfxN - 1), 600); c.play().catch(() => { }); } catch (e) { }
 }
 function music(k) {
   curMusic = k;
@@ -169,6 +170,7 @@ let S = null, state = 'title', heroSel = 'witch', paused = false;
 const keys = {}, pressed = {};
 const joy = { x: 0, y: 0, on: false };
 let shake = 0, flash = 0, hitStop = 0;
+let punchX = 0, punchY = 0, punchT = 9, zoomP = 0, smackN = 0;   // 命中時鏡頭沿攻擊方向推一下、微微放大；smackN：同一格的撞擊聲數量
 
 function makeRunner(key, isPlayer, lane, dist) {
   const d = CH[key];
@@ -196,7 +198,7 @@ function startRace() {
   }
   R.push(me);
   S = { R, me, t: 0, count: 3.4, fx: [], proj: [], nums: [], feed: [], camX: me.x * ROADW, bgOff: 0, placeOrder: [], over: 0, resultShown: false, msg: null, combo: 0, comboT: 0, bestCombo: 0, target: null, targetT: 0 };
-  state = 'race'; paused = false;
+  state = 'race'; paused = false; camD = CAMD; zoomP = 0; punchT = 9; hitStop = 0;
   music('battle'); sfx('round_start');
 }
 
@@ -252,63 +254,94 @@ function playerInput() {
 
 // ================= 戰鬥 =================
 function say(r, t, dur) { r.say = { t, life: dur || 1.6 }; }
-function addNum(r, t, col, big) { S.nums.push({ z: r.dist, x: r.x, y: 700 * r.scale, t: 0, txt: t, col, big }); }
+function addNum(r, t, col, big) { S.nums.push({ r, y: 700 * r.scale, t: 0, txt: t, col, big, k: S.nums.filter(n => n.t < .05).length }); }   // 傷害數字：出現時定在畫面上那個位置往上飄，不留在跑道上
 // 右側字卡：標籤（擊破／秒殺／擊飛／全滅…）＋對象＋分數，彈出來再滑走
 function addFeed(name, who, tag, tagCol, pts, big) { S.feed.unshift({ who, name, tag, tagCol, pts, life: 3.5, t: 0, big }); if (S.feed.length > 5) S.feed.length = 5; }
 function gainGauge(r, v) { if (r.sp) return; const b = r.gauge; r.gauge = Math.min(100, r.gauge + v); if (r.isPlayer && r.gauge > b) S.gaugePop = { v: Math.round((S.gaugePop && S.gaugePop.t < .5 ? S.gaugePop.v : 0) + r.gauge - b), t: 0 }; }
-function knock(t, dir, pow, by, dmg) {
+// 鏡頭被打一下：沿著攻擊方向推出去再彈回來，加一點點放大（HUD 不動）
+function camPunch(dir, amp, zoom) {
+  if (amp >= Math.abs(punchX) * Math.exp(-punchT * 14)) { punchX = dir * amp; punchY = -amp * .35; punchT = 0; }
+  zoomP = Math.max(zoomP, zoom);
+}
+// 命中爆點：黏在被打的人身上（不會留在原地被主角跑過去、衝到鏡頭前）
+function hitBurst(t, big) { addFx({ k: 'hit', fol: t, z: t.dist, x: t.x, y: 380 * t.scale, life: big ? .2 : .15, big, rot: rnd(0, 6) }); }
+function smack(out) { if (smackN++ < 2) sfx(out ? 'knock_out' : 'smack', out ? .45 : .5, rnd(.92, 1.1)); }   // 同一格最多兩聲，音高略有變化
+// chain：被打飛的人撞到別人（人體保齡球）
+function knock(t, dir, pow, by, dmg, chain) {
   if (t.ko || t.sp || t.inv > 0 || t.dodge > 0) return;
   if (t.type === 'boss') pow *= .7;                       // 社長很重，比較不會飛
-  dmg = Math.round(dmg * rnd(.9, 1.15) * (t.isPlayer && by && by.sp ? .5 : 1));   // 電腦放絕招打到玩家：傷害減半
+  const heavyT = t.type !== 'minion' && !t.isPlayer;       // 大隻的：怪人、社長、其他主角
+  const light = !!by && by.isPlayer && !by.sp && pow < 1.3 && !chain;                       // 玩家的普通攻擊
+  const fin = light && heavyT && t.stagBy === by && t.stagT > 0 && (t.stagN || 0) >= 2;      // 連續第三下：收尾重擊
+  dmg = Math.round(dmg * rnd(.9, 1.15) * (t.isPlayer && by && by.sp ? .5 : 1) * (fin ? 1.5 : 1));   // 電腦放絕招打到玩家：傷害減半；收尾重擊 1.5 倍
   t.hp -= dmg;
   const out = t.hp <= 0, oneShot = out && t.hp + dmg >= t.hpMax;
+  const mine = (by && by.isPlayer) || t.isPlayer;
   if (t.isPlayer && !out && !(by && by.sp)) {   // 玩家被普通攻擊：只踉蹌一下（閃白、減速、往旁邊歪），不會整個倒地
-    t.speed *= .6; t.inv = .9; t.hitT = .3; t.atkT = 0; t.x = clamp(t.x + dir * .12, -1.45, 1.45);
-    addNum(t, '-' + dmg, '#ff6b6b', false); sfx('smack', .5);
+    t.speed *= .6; t.inv = .9; t.hitT = .16; t.atkT = 0; t.x = clamp(t.x + dir * .12, -1.45, 1.45);
+    addNum(t, '-' + dmg, '#ff6b6b', false); smack(false);
     if (by) gainGauge(by, 8);
-    addFx({ k: 'star', z: t.dist, x: t.x, y: 420 * t.scale, life: .45 });
-    addFx({ k: 'hit', z: t.dist, x: t.x, y: 380 * t.scale, life: .28, big: false, rot: rnd(0, 6) });
-    hitStop = Math.max(hitStop, .06); shake = Math.max(shake, .15);
+    hitBurst(t, false);
+    hitStop = Math.max(hitStop, .05); shake = Math.max(shake, .12); camPunch(dir, 7, .02);
     if (Math.random() < .5) say(t, pick(['好痛！', '哇！', '可惡！', '別擋路！']), .8);
     if (navigator.vibrate) try { navigator.vibrate(20); } catch (_) { }
     return false;
   }
-  t.ko = { t: out ? (t.isPlayer ? 2.2 : 3.2) : 1.1 + pow * .2, h: 0, vh: (out ? 1900 : 1300) * pow / Math.max(1, t.scale * .9), vx: dir * 1.5 * pow, spin: 0, dir, out };
-  t.speed *= .25; t.atkT = 0; t.gauge = Math.min(100, t.gauge + 6);
+  if (by) { gainGauge(by, 8); if (by.isPlayer) { S.target = t; S.targetT = 5; } }
+  if (by && !by.ko) {   // 打人的好處：打中回一點血；打倒就加速＋回比較多血
+    const heal = out ? (t.type === 'minion' ? 8 : t.type === 'boss' ? 40 : 20) : 2;
+    const before = by.hp; by.hp = Math.min(by.hpMax, by.hp + heal);
+    if (out) { by.boost = Math.max(by.boost || 0, t.type === 'minion' ? 1.2 : 2.2); by.speed = Math.max(by.speed, by.cruise + 1500); }
+    if (by.isPlayer && out && by.hp > before) addNum(by, '+' + Math.round(by.hp - before), '#5cff7a', true);   // 回血數字只在打倒時出現，平常不擠在爆點旁邊
+    if (by.isPlayer && out) S.boostMsg = 1;
+  }
+  // 大隻的被玩家普通攻擊打中：前兩下只是硬直（不飛、不無敵、出手被打斷），可以接著連打；第三下才打飛
+  if ((light || chain) && heavyT && !out && !fin) {
+    if (light) { t.stagN = t.stagBy === by && t.stagT > 0 ? (t.stagN || 0) + 1 : 1; t.stagBy = by; t.stagT = .65; }
+    t.stun = chain ? .1 : t.stagN >= 2 ? .16 : .12; t.stunDir = dir; t.hitT = .14; t.atkT = 0; t.atkCd = Math.max(t.atkCd, .45);
+    if (by) { if (t.preSp == null) t.preSp = t.speed; t.speed = by.speed; }   // 硬直那一瞬間跟著打人的一起往前（才接得到下一下），硬直結束就回到原本的速度再慢一成
+    t.x = clamp(t.x + dir * .03, -1.45, 1.45);
+    addNum(t, '-' + dmg, by && by.isPlayer ? '#ffe14d' : '#ff6b6b', false); smack(false); hitBurst(t, false);
+    if (mine && !chain) {
+      hitStop = Math.max(hitStop, .04); camPunch(dir, 3, .012); shake = Math.max(shake, .05);
+      if (navigator.vibrate) try { navigator.vibrate(15); } catch (_) { }
+    }
+    if (t.isHero && Math.random() < .25) say(t, pick(t.d.hurtLines));
+    return false;
+  }
+  // 打飛：跟著打人的那一方一起往前飛（相對速度慢慢衰減），在畫面裡看得到他飛出去、落地、滑行，再被追過
+  const carried = !t.isPlayer && !!by && by.isPlayer;   // 只有玩家打飛的才往前帶（為了留在畫面裡）；對手互毆照原本的算法，不然整群會跑得比原版快
+  t.stagN = 0; t.stun = 0; t.preSp = null;
+  t.ko = { t: out ? (t.isPlayer ? 2.2 : 3.2) : 1.1 + pow * .2, h: 0, vh: (out ? 1900 : 1300) * (fin ? 1.25 : 1) * pow / Math.max(1, t.scale * .9), vx: dir * (carried ? .75 : 1.5) * pow, spin: 0, dir, out,
+    by: carried ? by : null, rel: out || fin ? 1500 : 1100, bowl: !!by && by.isPlayer && !chain };
+  if (carried) { t.speed = by.speed + t.ko.rel; t.ko.t += t.ko.vh / 1800; } else t.speed *= .25;   // 空中是被帶著往前飛（不算落後），倒地時間補上飛行時間，被打飛的代價才跟原本一樣
+  t.atkT = 0; t.gauge = Math.min(100, t.gauge + 6);
   addNum(t, '-' + dmg, by && by.isPlayer ? '#ffe14d' : '#ff6b6b', out);
   if (out) {
     t.downs++;
     if (by) {
       by.kos++; by.pts += t.d.pts || 50; gainGauge(by, t.type === 'minion' ? 10 : 18);
       if (by.isPlayer) {
-        const tag = by.sp ? ['絕招', '#ff4fa3'] : t.type === 'boss' ? ['討伐', '#9c4dff'] : oneShot ? ['秒殺', '#ff3d3d'] : pow >= 1.3 ? ['擊飛', '#ff8f00'] : ['擊破', '#e53935'];
+        const tag = by.sp ? ['絕招', '#ff4fa3'] : t.type === 'boss' ? ['討伐', '#9c4dff'] : chain ? ['撞飛', '#00a3c4'] : oneShot ? ['秒殺', '#ff3d3d'] : pow >= 1.3 ? ['擊飛', '#ff8f00'] : ['擊破', '#e53935'];
         addFeed(t.name, t.key, tag[0], tag[1], t.d.pts || 50, t.type !== 'minion');
         S.combo++; S.comboT = 3; S.comboPop = 0; S.bestCombo = Math.max(S.bestCombo, S.combo);
-        addFx({ k: 'tag', z: t.dist, x: t.x, y: 560 * t.scale, life: .9, txt: tag[0] + '！', col: tag[1], big: true });
         if (t.type !== 'minion') { S.msg = { t: '擊破 ' + t.name + '！', life: 1.8 }; flash = .15; }
       }
     }
-    sfx('knock_out', .45);
-  } else sfx('smack', .5);
-  if (by) { gainGauge(by, 8); if (by.isPlayer) { S.target = t; S.targetT = 5; } }
-  if (by && !by.ko) {   // 打人的好處：打中回一點血；打倒就加速＋回比較多血
-    const heal = out ? (t.type === 'minion' ? 8 : t.type === 'boss' ? 40 : 20) : 2;
-    const before = by.hp; by.hp = Math.min(by.hpMax, by.hp + heal);
-    if (out) { by.boost = Math.max(by.boost || 0, t.type === 'minion' ? 1.2 : 2.2); by.speed = Math.max(by.speed, by.cruise + 1500); }
-    if (by.isPlayer && by.hp > before) addNum(by, '+' + Math.round(by.hp - before), '#5cff7a', out);
-    if (by.isPlayer && out) S.boostMsg = 1;
   }
-  addFx({ k: 'star', z: t.dist, x: t.x, y: 420 * t.scale, life: .45 });
-  t.hitT = .22;                                                     // 被打的人：閃白＋抖動
-  const mine = (by && by.isPlayer) || t.isPlayer;
-  if (mine) {                                                        // 打擊感：停頓、震動、爆點、手機震動
-    hitStop = Math.max(hitStop, out ? .14 : .09);                     // 打中後稍微頓一下
-    if (by && by.isPlayer && !out) addFx({ k: 'tag', z: t.dist, x: t.x, y: 560 * t.scale, life: .7, txt: by.d.atk.kind === 'water' ? '噴開！' : pick(['重擊！', '命中！', '打中！']), col: '#ffb300' });
-    addFx({ k: 'hit', z: t.dist, x: t.x, y: 380 * t.scale, life: .32, big: out || t.type !== 'minion', rot: rnd(0, 6) });
+  smack(out);
+  if (fin && by.isPlayer) addFx({ k: 'tag', fol: t, z: t.dist, x: t.x, y: 620 * t.scale, life: .6, txt: '重擊！', col: '#ff8f00', big: true });
+  t.hitT = .14;                                                       // 被打的人：閃白＋抖動
+  const big = out || fin || heavyT;
+  hitBurst(t, big);
+  if (mine && !chain) {                                                // 打擊感：依輕重分級的停頓、有方向的鏡頭位移、手機震動
+    const top = out && heavyT;
+    hitStop = Math.max(hitStop, top ? .1 : big ? .07 : .05);
+    if (by && by.isPlayer) camPunch(dir, top ? 9 : big ? 6 : 4, top ? .035 : .02);
     if (navigator.vibrate) try { navigator.vibrate(out ? 45 : 25); } catch (_) { }
   }
   if (t.isPlayer) { shake = .35; if (out) S.msg = { t: '被擊倒了！', life: 1.6 }; else if (Math.random() < .6) say(t, pick(t.d.hurtLines)); }
-  else if (by && by.isPlayer) { shake = Math.max(shake, out ? .26 : .18); if (t.isHero && Math.random() < .5) say(t, pick(t.d.hurtLines)); }
+  else if (by && by.isPlayer) { shake = Math.max(shake, out ? .16 : .08); if (t.isHero && Math.random() < .5) say(t, pick(t.d.hurtLines)); }
   return out;
 }
 function zoneTargets(r, def, side) {
@@ -328,10 +361,11 @@ function zoneTargets(r, def, side) {
   return out.sort((a, b) => a.d - b.d);
 }
 function attack(r, forceSide) {   // forceSide：玩家按「左打」-1／「右打」1
-  if (r.atkCd > 0 || r.ko || r.sp || r.trip > 0) return false;
+  if (r.atkCd > 0 || r.ko || r.sp || r.trip > 0 || r.stun > 0) return false;
   const def = r.d.atk, c = zoneTargets(r, def, forceSide || 0);
   const side = forceSide || (c.length ? (Math.sign(c[0].dx) || (r.x > 0 ? -1 : 1)) : r.atkSide);
   r.atkSide = side; r.atkT = .34; r.atkCd = r.isPlayer ? .20 : def.cd; r.atkHit = false;
+  r.atkTg = r.isPlayer ? c.map(e => e.o) : null;   // 出手瞬間在範圍裡的人先記下來（見 resolveAttack）
   sfx(def.sfx, r.isPlayer ? .7 : .25);
   if (r.isPlayer && Math.random() < .3) say(r, pick(r.d.atkLines), 1.2);
   else if (!r.isPlayer && r.type !== 'minion' && Math.random() < .25) say(r, pick(r.isHero ? r.d.atkLines : r.d.lines), 1.4);
@@ -339,12 +373,18 @@ function attack(r, forceSide) {   // forceSide：玩家按「左打」-1／「�
   if (k === 'laser') addFx({ k: 'laser', owner: r, tgt: tg, side, life: .32 });
   if (k === 'water') for (let i = 0; i < 12; i++) addFx({ k: 'drop', z: r.dist + 120, x: r.x + side * .12, y: 380, vz: r.speed + rnd(1500, 3200), vx: side * rnd(.9, 1.6) + (tg ? (tg.x - r.x) * .5 : 0), vy: rnd(-100, 500), life: rnd(.35, .55), delay: i * .015 });
   if (k === 'spray' || k === 'spore' || k === 'wind') for (let i = 0; i < 12; i++) addFx({ k: k === 'spray' ? 'mist' : k === 'spore' ? 'spore' : 'dust', z: r.dist + rnd(0, 300), x: r.x + side * rnd(.1, .3), y: rnd(250, 500), vz: r.speed + rnd(300, 1200), vx: side * rnd(.4, 1) * (k === 'wind' ? 1.6 : 1), vy: rnd(-60, 120), life: rnd(.6, 1), r0: rnd(60, 110) });
-  if (k === 'broom' || k === 'punch' || k === 'horn') addFx({ k: 'swoosh', owner: r, side, life: .22, small: k === 'punch' });
+  if (k === 'broom' || k === 'punch' || k === 'horn') addFx({ k: 'swoosh', owner: r, side, life: .19, small: k === 'punch' });   // 弧形軌跡：預備完（0.05 秒後）才出現
   if (k === 'quake') { addFx({ k: 'ring', z: r.dist, x: r.x, life: .6, col: '#ff5252' }); const d = wrapRel(S.me.dist - r.dist); if (d < 2500 && d > -2500) shake = .3; }
   return true;
 }
 function resolveAttack(r) {
   const def = r.d.atk, c = zoneTargets(r, def, def.kind === 'quake' ? 0 : r.atkSide);
+  // 衝刺時相對速度很快，出手時還在前面的人到判定那一格可能已經落到身後：出手時記下的人，判定時前後放寬一點，才不會「明明揮到卻沒中」
+  if (r.atkTg) for (const o of r.atkTg) {
+    if (o.ko || o.sp || c.some(e => e.o === o)) continue;
+    const dz = wrapRel(o.dist - r.dist), dx = o.x - r.x;
+    if (dz > -def.back - 320 && dz < def.front + 320 && Math.abs(dx) <= def.dx + .1) c.push({ o, dz, dx, d: 9 });
+  }
   let kos = 0; c.slice(0, def.n || 1).forEach(t => { if (knock(t.o, Math.sign(t.dx) || r.atkSide, def.pow || 1, r, def.dmg)) kos++; });
   if (r.isPlayer && kos >= 3) { addFeed('一整群', null, '全滅', '#7c4dff', kos * 40, true); r.pts += kos * 40; S.msg = { t: kos + ' 人全滅！', life: 1.3 }; }
 }
@@ -415,15 +455,37 @@ function addProj(p) { p.t = 0; S.proj.push(p); }
 function updateRunner(r, dt, inp) {
   r.atkCd -= dt; r.dodgeCd -= dt; r.inv -= dt; r.hitT = (r.hitT || 0) - dt;
   if (r.say) { r.say.life -= dt; if (r.say.life <= 0) r.say = null; }
+  if (r.stagT > 0) { r.stagT -= dt; if (r.stagT <= 0) r.stagN = 0; }
   if (r.ko) {
-    const k = r.ko; k.t -= dt; k.vh -= 3600 * dt; k.h += k.vh * dt; if (k.h <= 0) { k.h = 0; k.vh = 0; }
-    r.x += k.vx * dt; k.vx *= Math.pow(.2, dt); k.spin += dt * (k.h > 0 ? 14 : 0) * k.dir;
-    r.speed = Math.max(0, r.speed - 9000 * dt * (k.h > 0 ? .4 : 1));
+    const k = r.ko; k.t -= dt; k.vh -= 3600 * dt; k.h += k.vh * dt;
+    if (k.h <= 0) {
+      if (!k.landed) {   // 落地：揚塵，離主角近的話地面震一下
+        k.landed = true;
+        for (let i = 0; i < 4; i++) addFx({ k: 'dust', z: r.dist + rnd(-60, 60), x: r.x + rnd(-.08, .08), y: 20, vz: r.speed * .5, vx: rnd(-.4, .4), vy: rnd(60, 160), life: .4, r0: rnd(40, 70) });
+        if (!r.isPlayer && Math.abs(wrapRel(r.dist - S.me.dist)) < 1800) shake = Math.max(shake, .05);
+      }
+      if (k.vh < -900 && !k.bounced) { k.bounced = true; k.h = 1; k.vh *= -.3; }   // 第一次落地彈一下，才有重量
+      else { k.h = 0; k.vh = 0; }
+    }
+    const air = k.h > 0;
+    if (air && k.by && !k.bounced) { k.rel *= Math.pow(.04, dt); if (!k.by.ko) r.speed = k.by.speed + k.rel; }   // 空中：跟著打人的一起前進，領先的速度慢慢收掉
+    else r.speed = air ? Math.max(0, r.speed - 3600 * dt) : Math.max(0, r.speed * Math.pow(.002, dt) - 6000 * dt);   // 落地後急煞、滑一小段，被主角追過
+    if (air) k.airT = (k.airT || 0) + dt; else k.tLand = (k.tLand || 0) + dt;
+    r.x += k.vx * dt; k.vx *= Math.pow(.2, dt); k.spin += dt * (air && k.airT > .14 ? 14 : 0) * k.dir;           // 剛飛起來先維持清楚的姿勢，再開始翻
     r.x = clamp(r.x, -1.7, 1.7); r.dist += r.speed * dt;
+    if (air && k.bowl) for (const o of S.R) {   // 人體保齡球：飛出去的人撞到前面的人（只傳一層）
+      if (o === r || o === k.by || o.ko || o.sp || o.isPlayer || o.inv > 0) continue;
+      if (Math.abs(wrapRel(o.dist - r.dist)) < 170 && Math.abs(o.x - r.x) < .16) { k.bowl = false; knock(o, Math.sign(o.x - r.x) || k.dir, .9, k.by, 16, true); break; }
+    }
     if (k.t <= 0) { r.ko = null; r.speed = 1500; r.inv = r.isPlayer ? 2.2 : 1; if (k.out) r.hp = r.hpMax; }   // 玩家爬起來有比較久的無敵
     return;
   }
   if (r.trip > 0) { r.trip -= dt; r.speed = Math.max(0, r.speed - (r.isPlayer ? 5000 : 12000) * dt); r.dist += r.speed * dt; return; }
+  if (r.stun > 0) {   // 硬直：不能出手、不能換道，但照樣往前
+    r.stun -= dt; r.dist += r.speed * dt; r.anim += dt * 3;
+    if (r.stun <= 0 && r.preSp != null) { r.speed = Math.min(r.speed, r.preSp * .9); r.preSp = null; }
+    return;
+  }
   if (r.sp) updateSpecial(r, dt);
   const sprinting = inp.up && !r.tired && !r.sp && !r.finished;
   if (sprinting) { r.stam -= 24 * (r.d.stamUse || 1) * dt; if (r.stam <= 0) { r.stam = 0; r.tired = true; } }
@@ -446,7 +508,9 @@ function updateRunner(r, dt, inp) {
   r.x = clamp(r.x, -1.45, 1.45);
   r.dist += r.speed * dt;
   r.anim += dt * (2 + r.speed / 900);
-  r.lean = (r.lean || 0) + ((inp.steer || 0) - (r.lean || 0)) * Math.min(1, dt * 8);   // 轉彎時身體往那邊倒
+  const stp = Math.floor(r.anim);   // 玩家衝刺、加速時每踏一步腳下揚一小團塵（留在路面，被自己跑離）
+  if (stp !== r._stp) { r._stp = stp; if (r.isPlayer && !r.sp && (sprinting || r.boost > 0)) addFx({ k: 'dust', z: r.dist - 60, x: r.x + rnd(-.05, .05), y: 14, vz: r.speed * .3, vx: rnd(-.14, .14), vy: rnd(50, 110), life: .28, r0: rnd(24, 38) }); }
+  r.lean =(r.lean || 0) + ((inp.steer || 0) - (r.lean || 0)) * Math.min(1, dt * 8);   // 轉彎時身體往那邊倒
   if (!r.face) r.face = r.isPlayer ? 1 : (Math.random() < .5 ? -1 : 1);                 // 面向：往左跑就面向左
   if (r.lean < -.2) r.face = -1; else if (r.lean > .2) r.face = 1;
   r.gauge = Math.min(100, r.gauge + (r.isPlayer ? 2.4 : 1.5) * dt);
@@ -503,7 +567,14 @@ function update(dt) {
   const me = S.me, R = S.R;
   if (me.ko || me.sp || me.trip > 0 || me.finished) me.queuedSide = 0;
   else if (pressed.atkl || pressed.atkr) me.queuedSide = pressed.atkr ? 1 : -1;
-  if (hitStop > 0) { hitStop -= dt; return; }                          // 打中瞬間停頓一下（打擊感）
+  punchT += dt; smackN = 0;
+  if (hitStop > 0) {                                                   // 打中瞬間停頓一下（打擊感）：人和跑道凍住，爆點、數字、鏡頭照常演
+    hitStop -= dt;
+    for (const f of S.fx) if (f.fol) f.t = Math.min(f.life * .98, f.t + dt);
+    for (const n of S.nums) n.t = Math.min(.85, n.t + dt);
+    return;
+  }
+  zoomP *= Math.pow(.00002, dt);
   S.t += dt;
   const pin = me.finished ? { up: false, down: false, steer: 0 } : playerInput();
   if (!me.finished) {
@@ -522,7 +593,8 @@ function update(dt) {
   for (const r of R) {
     const lap = Math.floor(r.dist / LEN);
     if (lap > r.lap) { r.lap = lap; if (r.isPlayer && lap < LAPS) { S.banner = { t: lap === LAPS - 1 ? '最後一圈' : '第 ' + (lap + 1) + ' 圈', sub: lap === LAPS - 1 ? '最後衝刺！擋路的全部打飛！' : '還剩 ' + (LAPS - lap) + ' 圈・擊破 ' + me.kos + ' 人', t0: 0 }; sfx('lap_bell', .7); } }
-    if (!r.finished && r.dist >= LAPS * LEN) { r.finished = true; r.finishT = S.t; S.placeOrder.push(r); if (r.isPlayer) { S.over = .01; sfx(S.placeOrder.length <= 3 ? 'win' : 'lose', .8); S.msg = { t: '終點！第 ' + S.placeOrder.length + ' 名', life: 3 }; } }
+    // 被打飛的人不能「飛過終點」算完賽，要爬起來才算
+    if (!r.finished && !r.ko && r.dist >= LAPS * LEN) { r.finished = true; r.finishT = S.t; S.placeOrder.push(r); if (r.isPlayer) { S.over = .01; sfx(S.placeOrder.length <= 3 ? 'win' : 'lose', .8); S.msg = { t: '終點！第 ' + S.placeOrder.length + ' 名', life: 3 }; } }
   }
   if (S.count <= 0 && !me.finished) for (const o of R) {   // 超越／被超越字卡、怪人從後面逼近的警告
     if (o === me || o.type === 'minion') continue;
@@ -551,7 +623,7 @@ function update(dt) {
     }
   }
   S.proj = S.proj.filter(p => p.t < p.life);
-  for (const f of S.fx) { f.t += dt; if (f.vz != null) { f.z += f.vz * dt; f.x += (f.vx || 0) * dt; f.y += (f.vy || 0) * dt; if (f.k === 'drop' || f.k === 'tear') f.vy -= 1800 * dt; } }
+  for (const f of S.fx) { f.t += dt; if (f.fol) { f.z = f.fol.dist; f.x = f.fol.x; } if (f.vz != null) { f.z += f.vz * dt; f.x += (f.vx || 0) * dt; f.y += (f.vy || 0) * dt; if (f.k === 'drop' || f.k === 'tear') f.vy -= 1800 * dt; } }
   S.fx = S.fx.filter(f => f.t < f.life); if (S.fx.length > 350) S.fx.splice(0, S.fx.length - 350);
   for (const n of S.nums) n.t += dt; S.nums = S.nums.filter(n => n.t < .9);
   for (const f of S.feed) { f.life -= dt; f.t = (f.t || 0) + dt; } S.feed = S.feed.filter(f => f.life > 0);
@@ -562,13 +634,15 @@ function update(dt) {
   for (const ob of OBS) if (ob.broken > 0) { ob.broken -= dt; ob.vh -= 3600 * dt; ob.h = Math.max(0, ob.h + ob.vh * dt); ob.x += ob.vx * dt; ob.vx *= .97; ob.rot += dt * 8; if (ob.broken <= 0) { ob.h = 0; ob.x = clamp(ob.x, -.9, .9); ob.rot = 0; } }
   if (S.msg) { S.msg.life -= dt; if (S.msg.life <= 0) S.msg = null; }
   S.camX = lerp(S.camX, me.x * ROADW, 1 - Math.pow(.0005, dt));
+  camD += (CAMD - .05 * clamp((me.speed - 8000) / 2400, 0, 1) - .03 * clamp((me.speed - 10400) / 4000, 0, 1) - camD) * Math.min(1, dt * 4);   // 衝刺：視角變廣約 6%，絕招／加速再多一點
+  if (S.boostMsg > 0) S.boostMsg -= dt / .9;
   S.bgOff += segAt(Math.floor(me.dist / SEG)).curve * me.speed * dt * .0012;
   shake = Math.max(0, shake - dt); flash = Math.max(0, flash - dt);
 }
 
 // ================= 繪圖 =================
 let P = [], basePct = 0, camZ = 0;
-function scr(xw, z, yw) { const s = CAMD / z; return { x: K + (xw - S.camX) * s * K, y: Y0 + (CAMH - yw) * s * K, s }; }
+function scr(xw, z, yw) { const s = camD / z; return { x: K + (xw - S.camX) * s * K, y: Y0 + (CAMH - yw) * s * K, s }; }
 function drawBg() {
   const sky = g.createLinearGradient(0, 0, 0, Y0);
   sky.addColorStop(0, '#2f8fe8'); sky.addColorStop(1, '#bfe6ff');
@@ -615,13 +689,13 @@ function drawRoad() {
   }
 }
 // ---- GPT 圖集（atlas.js + img/sheets/*.png）：每格有腳底錨點 ----
-const FR = {};
+const FR = {}, VER = '20261208-feel';   // 圖集改版時換這個字串，玩家的瀏覽器才不會拿舊圖配新的切格座標
 function loadAtlas() {
   if (typeof ATLAS === 'undefined') return Promise.resolve();
   const sheets = {};
   for (const [n, [sh, x, y, w, h, ax, ay]] of Object.entries(ATLAS)) { (sheets[sh] = sheets[sh] || []).push([n, x, y, w, h, ax, ay]); }
   return Promise.all(Object.entries(sheets).map(([sh, arr]) => new Promise(r => {
-    const im = new Image(); im.onload = () => { for (const [n, x, y, w, h, ax, ay] of arr) FR[n] = { im, x, y, w, h, ax, ay, sh }; r(); }; im.onerror = () => r(); im.src = 'img/sheets/' + sh + '.png';
+    const im = new Image(); im.onload = () => { for (const [n, x, y, w, h, ax, ay] of arr) FR[n] = { im, x, y, w, h, ax, ay, sh }; r(); }; im.onerror = () => r(); im.src = 'img/sheets/' + sh + '.png?v=' + VER;
   }))).then(normSheets);
 }
 // GPT 每張圖的人物大小不一：攻擊／絕招圖以跑步圖的身高為準，避免出招時突然變小或變大
@@ -678,9 +752,10 @@ function whiteOf(f) {
   x.drawImage(f.im, f.x, f.y, f.w, f.h, 0, 0, f.w, f.h); x.globalCompositeOperation = 'source-in'; x.fillStyle = '#fff'; x.fillRect(0, 0, f.w, f.h);
   w = { im: c, x: 0, y: 0, w: f.w, h: f.h, ax: f.ax, ay: f.ay, k: f.k }; WHITE.set(f, w); return w;
 }
+const RUNC = {}, runN = k => RUNC[k] || (RUNC[k] = FR[k + '_r7'] ? 8 : 4);
 const q4 = (t, dur) => Math.min(3, Math.max(0, Math.floor(t / dur * 4)));
 function frameFor(r) {
-  const k = r.key, run = () => F(k, 'r' + (Math.floor(r.anim) % 4), 'r0');
+  const k = r.key, n = runN(k), run = () => F(k, 'r' + (Math.floor(r.anim * n / 4) % n), 'r0');
   if (r.sp) {
     const st = r.sp.t;
     if (r.sp.kind === 'syringe') return st < .5 ? { f: F(k, 'sp' + q4(st, .5)), flip: r.face < 0 } : { f: F('syringe', 'f' + (Math.floor(r.anim) % 4)) || F(k, 'sp3'), fly: true, flip: r.face < 0 };
@@ -688,29 +763,31 @@ function frameFor(r) {
     if (r.sp.kind === 'cry') return { f: run(), running: true };
     if (r.sp.kind === 'ten') {
       if (st < .5) return { f: F(k, 'sp' + q4(st, .5)), flip: r.face < 0 };
-      const b = F(k, 'broom' + (Math.floor(r.anim) % 4));                       // GPT 騎掃把圖（還沒有就用跑步圖＋程式畫掃把）
+      const bi = Math.floor(r.anim) % 4, b = F(k, 'broom_broom' + bi, 'broom' + bi);   // GPT 騎掃把圖（圖集裡的名字是 witch_broom_broom0～3；沒有才用跑步圖＋程式畫掃把）
       return b ? { f: b, fly: true, flip: r.face < 0 } : { f: F(k, 'r1', 'r0'), fly: true, broom: true, flip: r.face < 0 };
     }
   }
   if (r.ko) {
     const k0 = r.ko;
     if (k0.h > 0) return { f: F(k, 'air' + (Math.floor(Math.abs(k0.spin) / 1.6) % 4)) || F(k, 'r0'), air: true, flip: k0.dir < 0 };
-    const lie = (k0.tLand = (k0.tLand || 0) + 1 / 60);
+    const lie = k0.tLand || 0;   // 倒地時間改在 updateRunner 用 dt 累計（原本每畫一格加 1/60，120Hz 螢幕會快一倍）
     return { f: F(k, 'ko' + Math.min(3, Math.floor(lie * 8))) || F(k, 'air3'), flip: k0.dir < 0 };
   }
   if (r.trip > 0) return { f: F(k, r.isPlayer ? 'air0' : 'ko0', 'air0') };   // 玩家絆到只是踉蹌，不趴地
+  if (r.stun > 0) return { f: run(), stun: true };                              // 硬直：身體被打歪、壓扁一下
   if (r.atkT > 0) {   // 邊跑邊打：攻擊圖照樣跟著跑步節奏彈跳、擺動，不會停下來
     const i = q4(.34 - r.atkT, .34);
     return { f: r.atkSide < 0 ? F(k, 'al' + i) || F(k, 'ar' + i) : F(k, 'ar' + i) || F(k, 'al' + i), flip: r.atkSide < 0 && !F(k, 'al0'), running: true, atk: true };
   }
   if (r.finished && r.speed < 3500) return { f: F(k, 'sp2', 'r0') };
-  return { f: run(), running: true, flip: r.face < 0 };
+  return { f: run(), running: true };
 }
 function drawRunner(r, sx, sy, s) {
   const u = unitOf(r.key), sc = u * s * K, fr = frameFor(r), h = r.ko ? r.ko.h : 0, hs = 640 * r.scale * s * K;  // hs：身高（螢幕像素）
   if (r.ko && r.ko.out && r.ko.t < 1 && r.hitT <= 0 && Math.floor(r.ko.t * 10) % 2) return;     // 擊破後閃爍
   if (r.hitT > 0) sx += (Math.random() - .5) * 640 * r.scale * s * K * .09;      // 被打中：抖一下
-  g.fillStyle = '#00000080'; g.beginPath(); g.ellipse(sx, sy, fr.truck ? hs * .9 : hs * .26, fr.truck ? hs * .18 : hs * .065, 0, 0, 7); g.fill();   // 腳下的影子：小而清楚，人物像踩在地上
+  const shs = 1 / (1 + h * s * K / hs * 1.6);   // 飛得越高影子越小
+  g.fillStyle = '#00000080'; g.beginPath(); g.ellipse(sx, sy, (fr.truck ? hs * .9 : hs * .26) * shs, (fr.truck ? hs * .18 : hs * .065) * shs, 0, 0, 7); g.fill();   // 腳下的影子：小而清楚，人物像踩在地上
   if (r.sp && r.sp.kind === 'ten') {      // 豪鬼主任：背後的「天」與粉紅氣場
     const a = Math.min(1, r.sp.t * 2) * (r.sp.t > r.sp.dur - .4 ? (r.sp.dur - r.sp.t) / .4 : 1), pulse = 1 + Math.sin(r.sp.t * 18) * .04;
     const by = sy - (fr.fly ? hs * .45 + Math.sin(r.anim * 2) * hs * .04 : 0);   // 飛起來時光暈跟著她
@@ -724,12 +801,14 @@ function drawRunner(r, sx, sy, s) {
   if (fr.bob) yy -= Math.abs(Math.sin(r.anim * 3)) * hs * .06;
   let rot = 0, kx = 1, ky = 1, bx = 0;
   if (fr.running) {   // 跑步：腳貼著影子、每一步小小起伏（不要整個人彈離地面）、轉彎微微傾斜
-    const ph = r.anim * Math.PI / 2, b = Math.abs(Math.sin(ph)), spd = clamp(r.speed / 6000, .3, 1.3);
+    const n8 = runN(r.key) === 8 && !fr.atk;   // 8 格跑步圖本身就畫了壓低與騰空：程式的起伏只留三成，並對齊圖上的最低／最高格
+    const ph = (r.anim - (n8 ? .75 : 0)) * Math.PI / 2, b = Math.abs(Math.sin(ph)), spd = clamp(r.speed / 6000, .3, 1.3) * (n8 ? .3 : 1);
     yy -= b * hs * .035 * spd;
     ky = 1 + (b - .35) * .04 * spd; kx = 1 - (b - .35) * .025 * spd;
     rot = Math.sin(ph) * .025 * spd + (r.lean || 0) * .12;
     bx = Math.sin(ph) * hs * .01;
   }
+  if (fr.stun) { const q = clamp(r.stun / .12, 0, 1); rot = (r.stunDir || 1) * .17 * q; ky = 1 - .07 * q; kx = 1 + .05 * q; }
   if (fr.fly) rot = (r.lean || 0) * .35 + Math.sin(r.anim * 2) * .04;   // 飛行：轉彎時往那邊壓
   if (fr.broom) drawBroom(sx, yy, hs, rot, fr.flip);                     // 還沒有騎掃把圖：先畫掃把墊在她下面
   const alpha = r.inv > 0 && !r.ko ? (Math.floor(r.inv * 12) % 2 ? .5 : 1) : r.dodge > 0 ? .6 : null;
@@ -739,8 +818,8 @@ function drawRunner(r, sx, sy, s) {
     const roof = yy - fr.f.ay * tsc + fr.f.h * tsc * .12;
     if (fr.rider) drawFrame(fr.rider, sx, roof, sc * .9, fr.flip, trot, alpha);
     topY = roof - hs;
-  } else if (fr.f && r.hitT > .08) {                                   // 被打中的瞬間：整個人閃白
-    drawFrame(fr.f, sx, yy, sc, fr.flip, rot, alpha); drawFrame(whiteOf(fr.f), sx, yy, sc, fr.flip, rot, .85);
+  } else if (fr.f && r.hitT > .08) {                                   // 被打中的瞬間：整個人閃白（約 0.06 秒）、壓扁一下
+    g.save(); g.translate(sx, yy); g.scale(1.08, .92); drawFrame(fr.f, 0, 0, sc, fr.flip, rot, alpha); drawFrame(whiteOf(fr.f), 0, 0, sc, fr.flip, rot, .85); g.restore();
   } else if (fr.f) {
     if (kx !== 1 || ky !== 1) { g.save(); g.translate(sx + bx, yy); g.scale(kx, ky); drawFrame(fr.f, 0, 0, sc, fr.flip, rot, alpha); g.restore(); }
     else drawFrame(fr.f, sx, yy, sc, fr.flip, rot, alpha);
@@ -839,14 +918,15 @@ function drawEntities() {
       const r = f.owner;
       push(wrapRel(r.dist - camZ) + 1, r.x, (sx, sy, s) => {
         const sc = UNIT * s * K * r.scale, a = 1 - f.t / f.life;
-        if (f.k === 'swoosh') {
-          g.save(); g.globalAlpha = a; g.lineCap = 'round';
-          // 從正前方（畫面上方）掃到左／右邊：弧線隨時間從前方往側邊延伸
-          const sw = Math.min(1, f.t / f.life * 1.8), a0 = -Math.PI / 2 - .2 * f.side, a1 = a0 + (1.75 * sw) * f.side;
-          const R0 = (f.small ? 18 : 40) * sc, cx = sx + f.side * 4 * sc, cy = sy - 28 * sc;
-          g.fillStyle = '#ffe58a55'; g.beginPath(); g.arc(cx, cy, R0 * 1.12, a0, a1, f.side < 0); g.arc(cx, cy, R0 * .72, a1, a0, f.side > 0); g.closePath(); g.fill();   // 半透明的揮擊扇面
-          g.strokeStyle = '#2a0a06'; g.lineWidth = (f.small ? 5 : 11) * sc / 2.4; g.beginPath(); g.arc(cx, cy, R0, a0, a1, f.side < 0); g.stroke();
-          g.strokeStyle = '#fff6c2'; g.lineWidth = (f.small ? 3 : 7) * sc / 2.4; g.stroke(); g.restore();
+        if (f.k === 'swoosh') {   // 揮出去最快那一段的弧形軌跡（新月形殘影）：從正前方掃到左／右邊，前端粗、尾巴細
+          const tt = f.t - .05; if (tt < 0) return;
+          const p = Math.min(1, tt / (f.life - .05)), sw = Math.min(1, p * 2.4), a0 = -Math.PI / 2 - .25 * f.side, a1 = a0 + 1.9 * sw * f.side;
+          const R0 = (f.small ? 15 : 27) * sc, cx = sx + f.side * 3 * sc, cy = sy - 27 * sc, N = 14;   // 半徑大約是掃把揮到的距離
+          const moon = (rad, thick, tail) => { g.beginPath(); for (let i = 0; i <= N; i++) { const u = i / N, an = lerp(lerp(a0, a1, tail), a1, u), w = thick * Math.sin(Math.PI * Math.pow(u, 1.7)); g.lineTo(cx + Math.cos(an) * (rad + w), cy + Math.sin(an) * (rad + w)); } for (let i = N; i >= 0; i--) { const u = i / N, an = lerp(lerp(a0, a1, tail), a1, u), w = thick * Math.sin(Math.PI * Math.pow(u, 1.7)); g.lineTo(cx + Math.cos(an) * (rad - w * .55), cy + Math.sin(an) * (rad - w * .55)); } g.closePath(); };
+          g.save(); g.lineJoin = 'round';
+          g.globalAlpha = (1 - p * p) * .28; g.fillStyle = '#ffe58a'; moon(R0 * 1.02, R0 * .24, 0); g.fill();              // 淡的長殘影
+          g.globalAlpha = 1 - p * p; moon(R0, R0 * .17, .35); g.lineWidth = Math.max(2, R0 * .05); g.strokeStyle = '#2a0a06'; g.stroke(); g.fillStyle = '#fffbe6'; g.fill();   // 亮的刀光
+          g.restore();
         } else {
           const ex = sx + f.side * 2 * sc, ey = sy - 42 * sc; let tx, ty;
           if (f.tgt) { const tr = wrapRel(f.tgt.dist - camZ), c = curveAt(tr); if (c != null && tr > 60) { const q = scr(c + f.tgt.x * ROADW, tr, 400 + (f.tgt.ko ? f.tgt.ko.h : 0)); tx = q.x; ty = q.y; } }
@@ -873,19 +953,22 @@ function drawEntities() {
       }
       else if (f.k === 'ring' && fxImg('ring')) { const rr = (300 + f.t * 2400) * u, im = fxImg('ring', ph); drawFrame(im, sx, sy, rr * 2.2 / im.w, false, 0, a); }
       else if (f.k === 'ring') { g.globalAlpha = a; const rr = (300 + f.t * 2400) * u; g.lineWidth = 9; g.strokeStyle = '#2a0a06'; g.beginPath(); g.ellipse(sx, sy, rr, rr * .3, 0, 0, 7); g.stroke(); g.lineWidth = 5; g.strokeStyle = f.col || '#80deea'; g.stroke(); g.globalAlpha = 1; }
-      else if (f.k === 'hit') {   // 打中的大爆點：白色放射線＋爆炸星＋狀聲字
-        const p = f.t / f.life, R = (f.big ? 520 : 400) * u * (.7 + p * .6);
-        g.save(); g.translate(sx, yy); g.rotate(f.rot);
-        g.globalAlpha = 1 - p; g.strokeStyle = '#fff'; g.lineCap = 'round';
-        for (let i = 0; i < 12; i++) { const an = i / 12 * Math.PI * 2, r0 = R * (.35 + p * .4), r1 = R * (.95 + (i % 3) * .12); g.lineWidth = Math.max(2, R * .05 * (1 - p)); g.beginPath(); g.moveTo(Math.cos(an) * r0, Math.sin(an) * r0); g.lineTo(Math.cos(an) * r1, Math.sin(an) * r1); g.stroke(); }
-        g.restore();
-        if (!drawFxImg('boom', sx, yy, R * 1.5 * (p < .25 ? .7 + p * 1.6 : 1.1), p < .7 ? 1 : (1 - p) / .3, f.rot * .2, p < .2 ? 1 : 1 + p * 2.5)) blob('#ffd54f', sx, yy, R * .5, 1 - p);
-        if (f.big || p < .6) {
-          const ts = Math.max(22, R * .38) * (p < .15 ? .6 + p * 3 : 1);
-          g.save(); g.globalAlpha = p < .7 ? 1 : (1 - p) / .3; g.translate(sx + R * .45, yy - R * .55); g.rotate(-.2);
+      else if (f.k === 'hit') {   // 命中爆點：一般命中只有小爆點；打飛／擊破才加放射線與狀聲字。大小有螢幕上限，不會蓋住人
+        const p = f.t / f.life, D = (f.big ? clamp(380 * u, 60, 104) : clamp(250 * u, 38, 64)) * (.8 + p * .45), R = D * .62;
+        const hy = yy - (f.fol && f.fol.ko ? f.fol.ko.h * u : 0);
+        if (f.big) {
+          g.save(); g.translate(sx, hy); g.rotate(f.rot);
+          g.globalAlpha = 1 - p; g.strokeStyle = '#fff'; g.lineCap = 'round';
+          for (let i = 0; i < 10; i++) { const an = i / 10 * Math.PI * 2, r0 = R * (.6 + p * .5), r1 = R * (1.25 + (i % 3) * .16); g.lineWidth = Math.max(1.5, R * .07 * (1 - p)); g.beginPath(); g.moveTo(Math.cos(an) * r0, Math.sin(an) * r0); g.lineTo(Math.cos(an) * r1, Math.sin(an) * r1); g.stroke(); }
+          g.restore();
+        }
+        if (!drawFxImg('boom', sx, hy, D * (p < .25 ? .7 + p * 1.6 : 1.1), p < .6 ? 1 : (1 - p) / .4, f.rot * .2, p < .2 ? 1 : 1 + p * 2.5)) blob('#ffd54f', sx, hy, D * .4, 1 - p);
+        if (f.big) {
+          const ts = Math.max(20, D * .42) * (p < .15 ? .6 + p * 3 : 1);
+          g.save(); g.globalAlpha = p < .7 ? 1 : (1 - p) / .3; g.translate(sx + D * .5, hy - D * .55); g.rotate(-.2);
           g.font = ts + 'px ' + FONT; g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineJoin = 'round';
-          g.lineWidth = ts * .22; g.strokeStyle = '#2a0a06'; g.strokeText(f.big ? '碰！' : '啪！', 0, 0);
-          g.fillStyle = f.big ? '#ff4040' : '#ffe14d'; g.fillText(f.big ? '碰！' : '啪！', 0, 0); g.restore(); g.textBaseline = 'alphabetic';
+          g.lineWidth = ts * .22; g.strokeStyle = '#2a0a06'; g.strokeText('碰！', 0, 0);
+          g.fillStyle = '#ff4040'; g.fillText('碰！', 0, 0); g.restore(); g.textBaseline = 'alphabetic';
         }
       }
       else if (f.k === 'star' || f.k === 'boom') {
@@ -910,15 +993,17 @@ function drawEntities() {
       }
     });
   }
-  for (const n of S.nums) {   // 傷害數字
-    push(wrapRel(n.z - camZ), n.x, (sx, sy, s) => {
-      const u = s * K, yy = sy - n.y * u - n.t * 70, sz = Math.max(16, Math.min(40, 100 * u)) * (n.big ? 1.3 : 1);
-      g.globalAlpha = clamp(1 - (n.t - .5) * 2.5, 0, 1); g.font = sz + 'px ' + FONT; g.textAlign = 'center';
-      g.lineWidth = 5; g.strokeStyle = '#2a0a06'; g.strokeText(n.txt, sx + 200 * u, yy); g.fillStyle = n.col; g.fillText(n.txt, sx + 200 * u, yy); g.globalAlpha = 1;
-    });
+  for (const n of S.nums) if (n.sx == null) {   // 傷害數字：第一格先算出畫面位置，之後就留在畫面上往上飄（不跟著跑道衝向鏡頭）
+    push(wrapRel(n.r.dist - camZ), n.r.x, (sx, sy, s) => { const u = s * K; n.sx = clamp(sx + 200 * u, 30, W - 30); n.sy = sy - n.y * u - (n.r.ko ? n.r.ko.h * u : 0) - n.k * 26; n.sz = Math.max(16, Math.min(40, 100 * u)) * (n.big ? 1.3 : 1); });
   }
   list.sort((a, b) => b.rel - a.rel);
   for (const e of list) { const q = scr(e.c + e.x * ROADW, e.rel, 0); if (q.y > H + 400) continue; e.fn(q.x, q.y, q.s); }
+  for (const n of S.nums) {
+    if (n.sx == null) continue;
+    const pop = n.t < .08 ? 1.5 - n.t / .08 * .5 : 1, sz = n.sz * pop, yy = n.sy - (1 - Math.pow(1 - Math.min(1, n.t / .6), 2)) * 34;
+    g.globalAlpha = clamp(1 - (n.t - .5) * 2.5, 0, 1); g.font = sz + 'px ' + FONT; g.textAlign = 'center'; g.lineJoin = 'round';
+    g.lineWidth = 5; g.strokeStyle = '#2a0a06'; g.strokeText(n.txt, n.sx, yy); g.fillStyle = n.col; g.fillText(n.txt, n.sx, yy); g.globalAlpha = 1;
+  }
 }
 
 // ================= HUD（照參考影片：資訊要多） =================
@@ -926,11 +1011,12 @@ function rr(x, y, w, h, r) { g.beginPath(); g.roundRect(x, y, w, h, r); }
 function panel(x, y, w, h) { g.fillStyle = '#1a1020d9'; g.strokeStyle = '#2a0a06'; g.lineWidth = 3; g.beginPath(); g.roundRect(x, y, w, h, 10); g.fill(); g.stroke(); g.strokeStyle = '#ffffff22'; g.lineWidth = 1; g.beginPath(); g.roundRect(x + 3, y + 3, w - 6, h - 6, 8); g.stroke(); }
 function txt(t, x, y, size, col, align, stroke) { const sm = size < 24; g.font = size + 'px ' + (sm ? FONT_S : FONT); g.textAlign = align || 'left'; g.lineJoin = 'round'; g.lineWidth = stroke == null ? (sm ? Math.max(2.5, size * .2) : Math.max(4, size * .2)) : sm ? Math.min(stroke, 3) : stroke; g.strokeStyle = '#2a0a06'; if (g.lineWidth > 0 && stroke !== 0) g.strokeText(t, x, y); g.fillStyle = col; g.fillText(t, x, y); }
 // 加速中：畫面四周白色速度線往外衝
-function drawSpeedLines(a) {
+function drawSpeedLines(a, sides) {
   g.save(); g.globalAlpha = .75 * a; g.strokeStyle = '#fff'; g.lineCap = 'round';
   const cx = W / 2, cy = Y0 + 40, t = performance.now() / 1000;
   for (let i = 0; i < 26; i++) {
     const an = i / 26 * Math.PI * 2 + Math.sin(i * 7.3) * .1, ph = (t * 3 + i * .37) % 1;
+    if (sides && Math.abs(Math.cos(an)) < .62) continue;
     const r0 = 150 + ph * 230, r1 = r0 + 70 + (i % 3) * 35;
     g.lineWidth = 3 + (i % 3) * 2; g.beginPath(); g.moveTo(cx + Math.cos(an) * r0, cy + Math.sin(an) * r0 * 1.4); g.lineTo(cx + Math.cos(an) * r1, cy + Math.sin(an) * r1 * 1.4); g.stroke();
   }
@@ -1023,7 +1109,8 @@ function drawHUD() {
   if (S.count > 0) { const n = Math.ceil(S.count); if (n <= 3) popText(String(n), 430, 170, 1 - (S.count - n + 1), ['#fff7c2', '#ffd23f', '#ff9800']); }
   else if (S.t < 1.1) popText('開跑！', 430, 128, S.t / 1.1, ['#ffffff', '#ffe066', '#ff5a1f'], true);
   if (S.me.boost > 0) drawSpeedLines(Math.min(1, S.me.boost * 2));
-  if (S.boostMsg > 0) { popText('加速！', 255, 56, 1 - S.boostMsg, ['#ffffff', '#9dffb0', '#18c24a']); S.boostMsg -= 1 / 60 / .9; }
+  else if (!S.me.ko && S.me.speed > 8600) drawSpeedLines(clamp((S.me.speed - 8600) / 1800, 0, 1) * .3, true);   // 衝刺：只有畫面兩側淡淡的速度線，中間留白
+  if (S.boostMsg > 0) popText('加速！', 255, 56, 1 - S.boostMsg, ['#ffffff', '#9dffb0', '#18c24a']);
   if (S.msg) bigText(S.msg.t, '#ffd23f', 42, 370);
   if (S.warn) {   // 上方紅色警告條：怪人從後面逼近
     const a = Math.min(1, S.warn.t0 * 5, S.warn.life * 3), blink = .75 + Math.sin(S.warn.t0 * 14) * .25;
@@ -1096,8 +1183,8 @@ function trackPath(mx, my, mw, mh) { const r = mw / 2; g.beginPath(); g.moveTo(m
 function rankOrder() { return S.placeOrder.concat(S.R.filter(r => !r.finished).sort((a, b) => b.dist - a.dist)); }
 
 function render() {
-  const sh = shake > 0 ? shake * 22 : 0;
-  g.setTransform(1, 0, 0, 1, rnd(-sh, sh), rnd(-sh, sh));
+  const sh = shake > 0 ? shake * 22 : 0, pk = Math.exp(-punchT * 14) * Math.cos(punchT * 34), z = 1 + zoomP;   // 隨機抖動＋沿攻擊方向推出去再彈回＋微微放大（以主角附近為中心）
+  g.setTransform(z, 0, 0, z, W / 2 * (1 - z) + rnd(-sh, sh) + punchX * pk, 640 * (1 - z) + rnd(-sh, sh) + punchY * pk);
   computeSegs(); drawBg(); drawRoad(); drawEntities();
   g.setTransform(1, 0, 0, 1, 0, 0);
   if (flash > 0) { g.fillStyle = 'rgba(255,240,250,' + Math.min(.6, flash * 2) + ')'; g.fillRect(0, 0, W, H); }
@@ -1110,6 +1197,7 @@ function startDemo() {
   for (let i = 0; i < 12; i++) R.push(makeRunner('minion', false, i % LANES, rnd(300, 6000)));
   const me = makeRunner('witch', false, 2, 0); R.push(me);
   S = { R, me, t: 0, count: 0, fx: [], proj: [], nums: [], feed: [], camX: 0, bgOff: 0, placeOrder: [], demo: true };
+  camD = CAMD; zoomP = 0; punchT = 9;
 }
 function updateDemo(dt) { S.t += dt; for (const r of S.R) { r.speed = 5200 + (r === S.me ? 0 : (r.cruise % 7) * 60); r.dist += r.speed * dt; r.anim += dt * (2 + r.speed / 900); } S.bgOff += segAt(Math.floor(S.me.dist / SEG)).curve * S.me.speed * dt * .0012; }
 
