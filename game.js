@@ -23,6 +23,17 @@ const laneX = i => -1 + (2 * i + 1) / LANES;
 
 // ================= 圖片 =================
 const IMG = {};
+// ---- 載入進度：每個檔案照大小給權重（大圖佔比多），進度條才不會一下衝到九成又卡住 ----
+let ldTot = 0, ldGot = 0, ldLast = performance.now(), ldDone = false;
+function track(p, wt) { ldTot += wt; return p.then(v => { ldGot += wt; ldLast = performance.now(); loadUI(); return v; }); }
+function loadUI() {
+  if (ldDone) return;
+  const pct = ldTot ? Math.min(100, Math.floor(ldGot / ldTot * 100)) : 0, wait = (performance.now() - ldLast) / 1000;
+  $('ldFill').style.width = pct + '%'; $('ldPct').textContent = pct + '%';
+  $('ldTip').textContent = wait > 20 ? '等很久了，可能是網路斷了' : wait > 6 ? '網路比較慢，還在載入中…' : '第一次要下載圖檔，之後再開就快了';
+  $('ldRetry').style.display = wait > 20 ? 'inline-block' : 'none';
+}
+const ldTimer = setInterval(loadUI, 500);
 function loadImg(k, src) { return new Promise(r => { const im = new Image(); im.onload = () => { IMG[k] = im; r(); }; im.onerror = () => r(); im.src = src; }); }
 
 // ================= 音效（ElevenLabs）／音樂（Suno） =================
@@ -694,9 +705,9 @@ function loadAtlas() {
   if (typeof ATLAS === 'undefined') return Promise.resolve();
   const sheets = {};
   for (const [n, [sh, x, y, w, h, ax, ay]] of Object.entries(ATLAS)) { (sheets[sh] = sheets[sh] || []).push([n, x, y, w, h, ax, ay]); }
-  return Promise.all(Object.entries(sheets).map(([sh, arr]) => new Promise(r => {
+  return Promise.all(Object.entries(sheets).map(([sh, arr]) => track(new Promise(r => {
     const im = new Image(); im.onload = () => { for (const [n, x, y, w, h, ax, ay] of arr) FR[n] = { im, x, y, w, h, ax, ay, sh }; r(); }; im.onerror = () => r(); im.src = 'img/sheets/' + sh + '.png?v=' + VER;
-  }))).then(normSheets);
+  }), Math.max(...arr.map(a => a[1] + a[3])) * Math.max(...arr.map(a => a[2] + a[4]))))).then(normSheets);   // 權重＝這張圖的像素面積
 }
 // GPT 每張圖的人物大小不一：攻擊／絕招圖以跑步圖的身高為準，避免出招時突然變小或變大
 function normSheets() {
@@ -1258,6 +1269,8 @@ function loop(now) {
 const PORTS = { minion: 'img/p_minion.png', rhino: 'img/p_rhino.png', typhoon: 'img/p_typhoon.png', virus: 'img/p_virus.png', president: 'img/p_shacho.png', witch: 'img/p_witch.png', principal: 'img/p_principal.png', editor: 'img/p_editor.png', coach: 'img/p_coach.png' };
 Promise.all([
   loadAtlas(),
-  loadImg('bg', 'img/bg_school.jpg'), loadImg('bg_far', 'img/bg_far.jpg'),
-  ...Object.entries(PORTS).map(([k, u]) => loadImg('port_' + k, u)),
-]).then(() => { loadSfx(); $('load').style.display = 'none'; requestAnimationFrame(loop); });
+  track(loadImg('bg', 'img/bg_school.jpg'), 350000), track(loadImg('bg_far', 'img/bg_far.jpg'), 150000),
+  ...Object.entries(PORTS).map(([k, u]) => track(loadImg('port_' + k, u), 100000)),
+]).then(() => { ldDone = true; clearInterval(ldTimer); loadSfx(); $('load').style.display = 'none'; requestAnimationFrame(loop); });
+$('ldRetry').onclick = () => location.reload();
+loadUI();
