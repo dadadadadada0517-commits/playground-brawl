@@ -177,7 +177,7 @@ function makeRunner(key, isPlayer, lane, dist) {
     hp: d.hp, hpMax: d.hp, x: laneX(lane) + rnd(-.08, .08), dist, speed: 0,
     cruise: isPlayer ? 7200 : d.cruise || (d.type === 'hero' ? rnd(6900, 7500) : rnd(5600, 7000)),
     stam: 100, tired: false, gauge: isPlayer ? 25 : rnd(0, 30),
-    atkT: 0, atkCd: rnd(.5, 2), atkSide: 1, atkHit: false, ko: null, sp: null, spUsed: false, dodge: 0, dodgeCd: 0, dodgeDir: 1, inv: 0,
+    atkT: 0, atkCd: isPlayer ? 0 : rnd(.5, 2), queuedSide: 0, atkSide: 1, atkHit: false, ko: null, sp: null, spUsed: false, dodge: 0, dodgeCd: 0, dodgeDir: 1, inv: 0,
     finished: false, finishT: 0, anim: rnd(0, 4), kos: 0, pts: 0, downs: 0, laneT: lane, aiT: rnd(1, 3), say: null, trip: 0,
     aggr: d.type === 'minion' ? rnd(.6, 1.2) : rnd(.8, 1.3), lap: 0, scale: d.h / 48, sprintT: 0,
   };
@@ -328,11 +328,10 @@ function zoneTargets(r, def, side) {
   return out.sort((a, b) => a.d - b.d);
 }
 function attack(r, forceSide) {   // forceSide：玩家按「左打」-1／「右打」1
-  if (r.isPlayer && r.atkCd > 0 && r.atkT <= 0 && !r.ko && !r.sp) S.cdHint = .6;   // 還沒冷卻好就按：頭上顯示「冷卻中」
   if (r.atkCd > 0 || r.ko || r.sp || r.trip > 0) return false;
   const def = r.d.atk, c = zoneTargets(r, def, forceSide || 0);
   const side = forceSide || (c.length ? (Math.sign(c[0].dx) || (r.x > 0 ? -1 : 1)) : r.atkSide);
-  r.atkSide = side; r.atkT = .34; r.atkCd = def.cd; r.atkHit = false;
+  r.atkSide = side; r.atkT = .34; r.atkCd = r.isPlayer ? .20 : def.cd; r.atkHit = false;
   sfx(def.sfx, r.isPlayer ? .7 : .25);
   if (r.isPlayer && Math.random() < .3) say(r, pick(r.d.atkLines), 1.2);
   else if (!r.isPlayer && r.type !== 'minion' && Math.random() < .25) say(r, pick(r.isHero ? r.d.atkLines : r.d.lines), 1.4);
@@ -451,7 +450,7 @@ function updateRunner(r, dt, inp) {
   if (!r.face) r.face = r.isPlayer ? 1 : (Math.random() < .5 ? -1 : 1);                 // 面向：往左跑就面向左
   if (r.lean < -.2) r.face = -1; else if (r.lean > .2) r.face = 1;
   r.gauge = Math.min(100, r.gauge + (r.isPlayer ? 2.4 : 1.5) * dt);
-  if (r.atkT > 0) { r.atkT -= dt; if (!r.atkHit && r.atkT < .22) { r.atkHit = true; resolveAttack(r); } }
+  if (r.atkT > 0) { r.atkT -= dt * (r.isPlayer ? 1.5 : 1); if (!r.atkHit && r.atkT < .22) { r.atkHit = true; resolveAttack(r); } }
   if (!r.sp && r.dodge <= 0) for (const ob of OBS) {
     if (ob.broken > 0) continue;
     const dz = wrapRel(ob.z - r.dist);
@@ -501,11 +500,18 @@ function update(dt) {
     if (S.count <= 0) { beep(880, .9, true); sfx('start_gun', .7); }  // 嗶～！開跑
     return;
   }
+  const me = S.me, R = S.R;
+  if (me.ko || me.sp || me.trip > 0 || me.finished) me.queuedSide = 0;
+  else if (pressed.atkl || pressed.atkr) me.queuedSide = pressed.atkr ? 1 : -1;
   if (hitStop > 0) { hitStop -= dt; return; }                          // 打中瞬間停頓一下（打擊感）
   S.t += dt;
-  const me = S.me, R = S.R;
   const pin = me.finished ? { up: false, down: false, steer: 0 } : playerInput();
-  if (!me.finished) { if (pressed.atkl) attack(me, -1); if (pressed.atkr) attack(me, 1); if (pressed.sp) special(me); }
+  if (!me.finished) {
+    if (pressed.sp && special(me)) me.queuedSide = 0;
+    const heldSide = keys.atkl && keys.atkr ? me.atkSide : keys.atkl ? -1 : keys.atkr ? 1 : 0;
+    const side = me.queuedSide || heldSide;
+    if (side && me.atkCd <= 0 && attack(me, side)) me.queuedSide = 0;
+  }
   for (const r of R) updateRunner(r, dt, r.isPlayer ? pin : aiInput(r, dt));
   for (let i = 0; i < R.length; i++) for (let j = i + 1; j < R.length; j++) {   // 互相推擠
     const a = R[i], b = R[j]; if (a.ko || b.ko) continue;
@@ -534,7 +540,6 @@ function update(dt) {
   }
   if (S.warn) { S.warn.life -= dt; S.warn.t0 += dt; if (S.warn.life <= 0) S.warn = null; }
   if (S.banner) { S.banner.t0 += dt; if (S.banner.t0 > 2) S.banner = null; }
-  if (S.cdHint > 0) S.cdHint -= dt;
   if (S.over > 0) { S.over += dt; if (S.over > 3 && !S.resultShown) showResult(); }
   for (const p of S.proj) {
     p.t += dt;
@@ -680,7 +685,7 @@ function frameFor(r) {
     const st = r.sp.t;
     if (r.sp.kind === 'syringe') return st < .5 ? { f: F(k, 'sp' + q4(st, .5)), flip: r.face < 0 } : { f: F('syringe', 'f' + (Math.floor(r.anim) % 4)) || F(k, 'sp3'), fly: true, flip: r.face < 0 };
     if (r.sp.kind === 'truck') return { f: F('truck', 'd' + (Math.floor(st * 8) % 4)), truck: true, flip: r.face < 0, rider: F(k, 'sp' + (st < .6 ? q4(st, .6) : 2 + Math.floor(st * 3) % 2)) };
-    if (r.sp.kind === 'cry') return { f: F(k, 'sp' + (Math.floor(r.anim * 1.4) % 4)) || run(), bob: true, flip: r.face < 0 };
+    if (r.sp.kind === 'cry') return { f: run(), running: true };
     if (r.sp.kind === 'ten') {
       if (st < .5) return { f: F(k, 'sp' + q4(st, .5)), flip: r.face < 0 };
       const b = F(k, 'broom' + (Math.floor(r.anim) % 4));                       // GPT 騎掃把圖（還沒有就用跑步圖＋程式畫掃把）
@@ -758,12 +763,6 @@ function drawRunner(r, sx, sy, s) {
     const bw = Math.max(36, hs * .5); g.fillStyle = '#000'; g.fillRect(sx - bw / 2 - 1, topY - 4, bw + 2, 6); g.fillStyle = r.type === 'boss' ? '#ff1744' : '#ff9100'; g.fillRect(sx - bw / 2, topY - 3, bw * clamp(r.hp / r.hpMax, 0, 1), 4);
   }
   if (r.say) drawBubble(r.say.t, sx, topY - (r.type === 'minion' ? 0 : 14), r.isPlayer);
-  if (r.isPlayer && S.cdHint > 0 && !r.say) {   // 冷卻中
-    g.save(); g.globalAlpha = Math.min(1, S.cdHint * 4); g.font = '900 17px ' + FONT; g.textAlign = 'center'; g.textBaseline = 'middle';
-    const w = g.measureText('冷卻中').width + 18, y = topY - 18;
-    g.fillStyle = '#1a1020e6'; rr(sx - w / 2, y - 14, w, 28, 8); g.fill(); g.strokeStyle = '#ffffff55'; g.lineWidth = 1.5; g.stroke();
-    g.fillStyle = '#fff'; g.fillText('冷卻中', sx, y + 1); g.restore(); g.textBaseline = 'alphabetic';
-  }
 }// 小編哭哭衝刺：紙袋兩側噴出兩道大水波眼淚，往外甩、往後落，波紋一直流動
 function drawTearStreams(cx, footY, hs, t, a) {
   if (a <= 0) return;
